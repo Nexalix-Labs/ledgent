@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { allRoots, collect, defaultRoot } from "./parse.js";
 import { buildReport } from "./aggregate.js";
 import { renderReport, renderBrief, renderHistory, renderSnapshot } from "./render.js";
-import { buildSnapshot, currentMonth, listSnapshots, monthRange, readSnapshot, snapshotFile, writeSnapshot } from "./snapshot.js";
+import { buildSnapshot, currentMonth, listSnapshots, readSnapshot, snapshotFile, writeSnapshot } from "./snapshot.js";
 import { autoEnabled, noticeIfUpdated, runBackgroundUpdate, setAutoUpdate, spawnBackgroundUpdate, updateCommand } from "./update.js";
 import { VERSION } from "./version.js";
 import { priceFor, type ModelPrice } from "./pricing.js";
@@ -177,15 +177,15 @@ async function snapshotCommand(a: Args): Promise<void> {
   }
   const overrides = await loadOverrides(a.prices);
   const roots = a.roots.length ? a.roots : await allRoots();
-  const { records } = await collect({ roots, ...monthRange(month) });
+  const { records } = await collect({ roots });
   const old = readSnapshot(month);
   const file = snapshotFile(month);
-  if (!records.length && !old) {
+  const fresh = buildSnapshot(month, records, roots, overrides);
+  if (!fresh && !old) {
     process.stderr.write(`  no billable usage in ${month} under\n    ${roots.join("\n    ")}\n  nothing recorded\n`);
     return;
   }
 
-  const fresh = records.length ? buildSnapshot(month, records, roots, overrides) : null;
   const inLogs = fresh?.tokens.total ?? 0;
   const keep = old !== null && old.tokens.total > inLogs;
   if (!keep) writeSnapshot(fresh!);

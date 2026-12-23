@@ -137,6 +137,28 @@ test("every profile is read by default, --root narrows it, a shared response cou
   assert.equal(JSON.parse(h.run(["report", "--all", "--json"]).out).turns, 2);
 });
 
+test("the days add up to the month, each split by model", () => {
+  const h = home("days");
+  h.write(LOG, [
+    reply("a", "2026-12-01T10:00:00.000Z"),
+    reply("b", "2026-12-01T11:00:00.000Z", "claude-sonnet-5-6"),
+    reply("c", "2026-12-03T23:30:00.000Z"), // already the 4th in Tokyo
+    reply("g", "2026-12-03T10:00:00.000Z", "glm-5.3"),
+  ]);
+  const snap = JSON.parse(h.run(["snapshot", "--month", "2026-12", "--json"], "Asia/Tokyo").out);
+  assert.deepEqual(snap.days.map((d: any) => [d.day, d.responses]), [["2026-12-01", 2], ["2026-12-03", 1], ["2026-12-04", 1]]);
+  assert.deepEqual(snap.days[0].models.map((m: any) => m.model).sort(), ["opus-5.6", "sonnet-5.6"]);
+  assert.equal(snap.days[1].cost, null, "a day on a model with no known price has no known cost");
+
+  const sum = (rows: any[], pick: (r: any) => number) => rows.reduce((s, r) => s + pick(r), 0);
+  for (const rows of [snap.days, snap.days.flatMap((d: any) => d.models)]) {
+    for (const kind of Object.keys(snap.tokens)) assert.equal(sum(rows, (r) => r.tokens[kind]), snap.tokens[kind], kind);
+    assert.equal(sum(rows, (r) => r.responses), snap.responses);
+    assert.equal(sum(rows, (r) => r.unpricedTokens), snap.unpricedTokens);
+    assert.ok(Math.abs(sum(rows, (r) => r.cost ?? 0) - snap.cost) < 1e-12);
+  }
+});
+
 test("--prices sets the price of another vendor's model, and the file says so", () => {
   const h = home("prices");
   h.write(LOG, [reply("g", "2026-12-02T12:00:00.000Z", "glm-5.3")]);

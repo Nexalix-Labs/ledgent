@@ -49,6 +49,7 @@ export interface Snapshot extends Slice {
   models: Array<{ model: string } & Slice>;
   projects: Array<{ project: string } & Slice>;
   roots: Array<{ root: string } & Slice>; // every root read, even if it had nothing
+  days: Array<{ day: string; models: Array<{ model: string } & Slice> } & Slice>; // days with usage only
 }
 
 /** Calendar day in local time, the way the user remembers it. */
@@ -61,18 +62,19 @@ export function currentMonth(): string {
   return localDay(new Date()).slice(0, 7);
 }
 
-/** [first moment of the month, first moment of the next one), local time. */
-export function monthRange(month: string): { since: Date; until: Date } {
-  const [y, m] = month.split("-").map(Number) as [number, number];
-  return { since: new Date(y, m - 1, 1), until: new Date(y, m, 1) };
-}
-
+/** One month out of everything in the logs (`all`), or null if it has no usage. Months are local time. */
 export function buildSnapshot(
   month: string,
-  records: UsageRecord[],
+  all: UsageRecord[],
   roots: string[],
   overrides: Record<string, Partial<ModelPrice>>,
-): Snapshot {
+): Snapshot | null {
+  const [y, m] = month.split("-").map(Number) as [number, number];
+  const from = new Date(y, m - 1, 1);
+  const to = new Date(y, m, 1);
+  const records = all.filter((r) => r.ts >= from && r.ts < to);
+  if (!records.length) return null;
+
   const slice = (rs: UsageRecord[]): Slice => {
     const rep = buildReport(rs, overrides); // the same formula the report prints
     const tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0, total: 0 };
@@ -91,22 +93,31 @@ export function buildSnapshot(
       estimated: rep.usedEstimatedPrice,
     };
   };
-  const split = (key: (r: UsageRecord) => string): Array<[string, Slice]> => {
+  const group = (rs: UsageRecord[], key: (r: UsageRecord) => string): Map<string, UsageRecord[]> => {
     const groups = new Map<string, UsageRecord[]>();
-    for (const r of records) {
+    for (const r of rs) {
       const k = key(r);
       const g = groups.get(k);
       if (g) g.push(r);
       else groups.set(k, [r]);
     }
-    return [...groups].map(([k, rs]): [string, Slice] => [k, slice(rs)]).sort((a, b) => b[1].tokens.total - a[1].tokens.total);
+    return groups;
   };
+  /** A breakdown, heaviest first. */
+  const split = (rs: UsageRecord[], key: (r: UsageRecord) => string): Array<[string, Slice]> =>
+    [...group(rs, key)].map(([k, g]): [string, Slice] => [k, slice(g)]).sort((a, b) => b[1].tokens.total - a[1].tokens.total);
+  const byModel = (rs: UsageRecord[]) => split(rs, modelKey).map(([model, s]) => ({ model, ...s }));
 
   // A session belongs to one project, the same one the report picks for it.
   const whole = buildReport(records, overrides, Infinity);
   const projectOf = new Map(whole.topSessions.map((s) => [s.sessionId, s.project]));
-  const [heaviest, heaviestSlice] = split((r) => localDay(r.ts))[0]!;
-  const byRoot = new Map(split((r) => r.root));
+
+  const days = [...group(records, (r) => localDay(r.ts))]
+    .map(([day, rs]) => ({ day, ...slice(rs), models: byModel(rs) }))
+    .sort((a, b) => (a.day < b.day ? -1 : 1));
+  const { models: _, ...heaviestDay } = days.reduce((a, b) => (b.tokens.total > a.tokens.total ? b : a));
+
+  const byRoot = group(records, (r) => r.root);
 
   return {
     version: 1,
@@ -117,10 +128,11 @@ export function buildSnapshot(
     firstDay: localDay(whole.from),
     lastDay: localDay(whole.to),
     ...slice(records),
-    heaviestDay: { day: heaviest, ...heaviestSlice },
-    models: split(modelKey).map(([model, s]) => ({ model, ...s })),
-    projects: split((r) => projectOf.get(r.sessionId)!).map(([project, s]) => ({ project, ...s })),
-    roots: roots.map((root) => ({ root, ...(byRoot.get(root) ?? slice([])) })),
+    heaviestDay,
+    models: byModel(records),
+    projects: split(records, (r) => projectOf.get(r.sessionId)!).map(([project, s]) => ({ project, ...s })),
+    roots: roots.map((root) => ({ root, ...slice(byRoot.get(root) ?? []) })),
+    days,
   };
 }
 

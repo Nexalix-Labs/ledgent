@@ -198,13 +198,11 @@ async function parseFile(file: string, root: string): Promise<{ records: UsageRe
 /**
  * Scan session logs and return billable usage records, using an incremental
  * per-file cache (keyed by path, validated by mtime+size) so repeat runs are
- * fast. `since` (inclusive) and `until` (exclusive) bound by timestamp; `since`
- * also skips whole files by mtime up front.
+ * fast. `since` bounds by timestamp (and skips whole files by mtime up front).
  */
 export async function collect(opts: {
   roots: string[];
   since?: Date;
-  until?: Date;
   projectFilter?: string;
 }): Promise<ParseResult> {
   const files: Array<{ file: string; root: string }> = [];
@@ -245,7 +243,6 @@ export async function collect(opts: {
   const records = [...byId.values()].filter(
     (rec) =>
       (!opts.since || rec.ts.getTime() >= opts.since.getTime()) &&
-      (!opts.until || rec.ts.getTime() < opts.until.getTime()) &&
       (!opts.projectFilter || rec.project.toLowerCase().includes(opts.projectFilter.toLowerCase())),
   );
 
