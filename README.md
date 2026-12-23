@@ -7,7 +7,7 @@
 [![node](https://img.shields.io/node/v/@nexalix/ledgent?color=00C896)](https://nodejs.org)
 [![runtime deps](https://img.shields.io/badge/runtime%20deps-0-00C896)](./package.json)
 
-![ledgent report](https://raw.githubusercontent.com/Nexalix-Labs/ledgent/main/docs/report.png)
+![ledgent report on made-up sample data](https://raw.githubusercontent.com/Nexalix-Labs/ledgent/main/docs/report.png)
 
 An honest, local cost report for AI coding agents. `ledgent` reads the session
 logs Claude Code already writes to your disk and turns invisible token spend into
