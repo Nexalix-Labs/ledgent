@@ -66,12 +66,18 @@ Claude Code deletes transcripts after 30 days unless you raise
 [`cleanupPeriodDays`](https://code.claude.com/docs/en/settings-reference#cleanupperioddays),
 and the spend they documented goes with them. `ledgent snapshot` writes one month
 to `~/.ledgent/snapshots/YYYY-MM.json`: tokens by kind, responses, sessions and
-cost, broken down by model, project and log directory, plus the heaviest day.
-Months start and end at local midnight.
+cost, broken down by model, project, log directory and day. Each day is split by
+model too, so it can be repriced long after its logs are gone. Days and months
+start at local midnight; a day without usage is not listed.
 
 Run it as often as you like. A snapshot is only replaced by one with at least as
 many tokens: once logs start disappearing, the recorded month stays as it was and
 the command says so.
+
+A month is marked incomplete when a log directory with tokens in it has no logs
+from its first day. `snapshot` and `history` then print where those logs begin,
+for example `.claude logs from 2026-11-26`. That is a fact about the logs, not
+proof of a loss: a profile created that day looks the same.
 
 Without `--root` it reads `~/.claude/projects` and every sibling profile
 (`~/.claude-*/projects`), counting a response that appears in several of them
@@ -92,6 +98,12 @@ total:
 | cache write 1h | 2× | 1-hour cache creation |
 | output | — | generated tokens |
 
+Web searches (`usage.server_tool_use`) are billed per search, $10 per 1,000, and
+get their own row when there are any. Side calls that Claude Code logs outside the
+transcripts, such as those made by plugins, are counted when the log has their
+usage and response id. Its WebFetch and recap calls are logged without usage, so
+no local report can see them.
+
 From that it derives the **context-upkeep %** (cache read + cache write over
 total), a per-model and per-project ranking, a `×N` cost-per-turn spread between
 your priciest and cheapest model, single-project concentration, and an annual
@@ -103,13 +115,15 @@ run-rate forecast.
 
 Prices are the published sticker rates, catalogued **per model version** because
 the rate moves within a family: Sonnet 5 bills $2/$10 while Sonnet 4.6 bills
-$3/$15, and the retired Opus 4.1 is 3× Opus 5. Three things change the rate of a
+$3/$15, and the retired Opus 4.1 is 3× Opus 5. Four things change the rate of a
 single turn:
 
 - **Fast mode** (`usage.speed`, what Claude Code's `/fast` toggles) is the same
   model served faster at 2×, reported on its own row such as `opus-5.6:fast`.
 - **Prompt length**, on Haiku 5.5 only: past 100,000 prompt tokens, cached ones
   included, the whole request costs 5×. Those turns are on `haiku-5.5:long`.
+- **US-only inference** (`usage.inference_geo`) costs 1.1× on every token. The
+  footer says how many turns ran that way.
 - **The date**: when a published rate moves, older turns keep the price of their
   own day. Sonnet 5.5 cache reads were $0.20 until 2026-10-07 and $0.10 since.
 

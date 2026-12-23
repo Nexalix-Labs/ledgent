@@ -20,21 +20,28 @@ further off, because they were priced as the previous generation. Numbers from
   unknown. It used to be `0`. (170d522)
 - **pricing:** Haiku 5.5 turns with a prompt over 100,000 tokens are on their own
   `haiku-5.5:long` row and take their own `--prices` key. (170d522)
-- The parse cache is bumped to v4: older entries hold one record per log line, so
+- The parse cache is bumped to v5: older entries hold one record per log line, so
   the first run after upgrading re-parses the session logs once. (8082654)
 
 ### Added
 
 - `ledgent snapshot [--month YYYY-MM]` records a month in
   `~/.ledgent/snapshots/YYYY-MM.json` before Claude Code deletes its logs: tokens,
-  responses, sessions and cost by model, project and log directory. A recorded
-  month is never replaced by a smaller one. (f678d8e)
+  responses, sessions and cost by model, project, log directory and day, each day
+  split by model. A recorded month is never replaced by a smaller one.
+  (f678d8e, 1bcf3d9)
+- A month is marked incomplete when a log directory with tokens in it has no logs
+  from its start, with the date they begin. (4b7b5a1)
 - `ledgent history` prints the recorded months as a table. Both commands take
   `--json`. (f678d8e)
 - `--root` can be repeated. Without it `snapshot` reads every
   `~/.claude*/projects`, `report` still reads the main profile. (f678d8e)
 - **report:** BY EFFORT and ORCHESTRATION split spend by reasoning effort and by
   main thread, subagent and workflow. (9e35182)
+- **pricing:** US-only inference is billed at 1.1× and web searches at $10 per
+  1,000. (bfe28df)
+- **parse:** Side calls logged outside the transcripts, such as those made by
+  plugins, are counted. (b1fe229)
 
 ### Fixed
 
@@ -58,6 +65,12 @@ further off, because they were priced as the previous generation. Numbers from
 
 - **pricing:** Haiku 3.5 and Opus 4.8 fast mode are no longer on the published
   price page. They keep their last published rate and are flagged `~est`. (170d522)
+
+### Removed
+
+- **report:** The forecast of real Fable spend. It has not been printed since 0.2.0,
+  and whether Fable is billed apart from a subscription depends on the plan. The
+  API-equivalent run-rate stays. (c1dcb7d)
 
 ## [0.2.2] — 2026-08-16
 
