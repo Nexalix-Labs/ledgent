@@ -6,6 +6,59 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-23
+
+**Every earlier report overstated your spend.** Claude Code writes one response as
+several log lines, and ledgent billed each line: about twice the real tokens and
+turns, more on tool-heavy work. On models released since August the dollars were
+further off, because they were priced as the previous generation. Numbers from
+0.2.2 and earlier should be discarded and the report run again.
+
+### ⚠ Breaking
+
+- **report:** `byModel[].cost` in `--json` is `null` for a model whose price is
+  unknown. It used to be `0`. (170d522)
+- **pricing:** Haiku 5.5 turns with a prompt over 100,000 tokens are on their own
+  `haiku-5.5:long` row and take their own `--prices` key. (170d522)
+- The parse cache is bumped to v4: older entries hold one record per log line, so
+  the first run after upgrading re-parses the session logs once. (8082654)
+
+### Added
+
+- `ledgent snapshot [--month YYYY-MM]` records a month in
+  `~/.ledgent/snapshots/YYYY-MM.json` before Claude Code deletes its logs: tokens,
+  responses, sessions and cost by model, project and log directory. A recorded
+  month is never replaced by a smaller one. (f678d8e)
+- `ledgent history` prints the recorded months as a table. Both commands take
+  `--json`. (f678d8e)
+- `--root` can be repeated. Without it `snapshot` reads every
+  `~/.claude*/projects`, `report` still reads the main profile. (f678d8e)
+- **report:** BY EFFORT and ORCHESTRATION split spend by reasoning effort and by
+  main thread, subagent and workflow. (9e35182)
+
+### Fixed
+
+- **parse:** A response is counted once, keyed by `message.id`, within a file and
+  across files. Of its copies the one with the largest output is kept, since the
+  first lines can hold a streaming placeholder. (8082654)
+- **pricing:** Rates refreshed 2026-08-16 to 2026-12-23: Fable and Mythos 5.1 and
+  5.2, Opus and Sonnet 5.5 and 5.6, Haiku 5.5. Before, each was billed as the
+  nearest older version of its family. (170d522)
+- **pricing:** Cache reads follow the model's own multiple, 0.025× on Fable 5.1 and
+  later and 0.05× on Opus and Sonnet 5.5 and later, instead of 0.1× everywhere.
+  On those models they were overcharged 2 to 5 times. (170d522)
+- **pricing:** A turn is billed at the price of its own day. Sonnet 5.5 cache reads
+  went from $0.20 to $0.10 on 2026-10-07. (170d522)
+- **pricing:** Fast mode is priced on Fable 5.2, Opus 5.5 and Opus 5.6. (170d522)
+- **pricing:** Another vendor's model that ran through Claude Code reads `unknown`
+  instead of `$0.000`, its tokens are listed next to the total they are missing
+  from, and `--prices` can price it, which it silently could not. (170d522)
+
+### Changed
+
+- **pricing:** Haiku 3.5 and Opus 4.8 fast mode are no longer on the published
+  price page. They keep their last published rate and are flagged `~est`. (170d522)
+
 ## [0.2.2] — 2026-08-16
 
 ### Fixed
@@ -101,7 +154,8 @@ already run 0.2.0 from the GitHub release channel, there is nothing new here.
   `@nexalix/ledgent` npm package, and a tag-triggered GitHub Actions release
   pipeline that builds, bundles, checksums, signs and publishes.
 
-[Unreleased]: https://github.com/Nexalix-Labs/ledgent/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/Nexalix-Labs/ledgent/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/Nexalix-Labs/ledgent/compare/v0.2.2...v0.3.0
 [0.2.2]: https://github.com/Nexalix-Labs/ledgent/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/Nexalix-Labs/ledgent/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/Nexalix-Labs/ledgent/compare/v0.1.0...v0.2.0
