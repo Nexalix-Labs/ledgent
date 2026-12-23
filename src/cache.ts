@@ -11,13 +11,13 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { UsageRecord } from "./parse.js";
+import type { Origin, UsageRecord } from "./parse.js";
 
 const CACHE_DIR = join(homedir(), ".ledgent");
 const CACHE_FILE = join(CACHE_DIR, "cache.json");
-// v2 added the fast-mode flag; v1 entries predate it and would read back as
-// standard speed, understating an Opus fast turn by half. Bump = full re-parse.
-const CACHE_VERSION = 2;
+// v5 keys records by response instead of by log line and carries web searches and
+// US-only inference; earlier entries would keep double-counting. Bump = full re-parse.
+const CACHE_VERSION = 5;
 
 /** Compact on-disk record — short keys keep the cache file small. */
 interface SerRecord {
@@ -28,11 +28,15 @@ interface SerRecord {
   t: number; // epoch ms
   x: boolean; // isSidechain
   f: boolean; // fast mode
+  ef: string; // effort, "" if absent
+  og: Origin;
   i: number;
   o: number;
   cr: number;
   c5: number;
   c1: number;
+  ws?: number; // web searches and US-only: rare, so left out when absent
+  us?: true;
 }
 
 export interface FileEntry {
@@ -69,34 +73,43 @@ export function saveCache(files: Record<string, FileEntry>): void {
 
 export function serialize(r: UsageRecord): SerRecord {
   return {
-    u: r.uuid,
+    u: r.id,
     s: r.sessionId,
     p: r.project,
     m: r.model,
     t: r.ts.getTime(),
     x: r.isSidechain,
     f: r.fast,
+    ef: r.effort ?? "",
+    og: r.origin,
     i: r.input,
     o: r.output,
     cr: r.cacheRead,
     c5: r.cacheWrite5m,
     c1: r.cacheWrite1h,
+    ws: r.webSearches || undefined,
+    us: r.usOnly || undefined,
   };
 }
 
-export function deserialize(s: SerRecord): UsageRecord {
+export function deserialize(s: SerRecord, root: string): UsageRecord {
   return {
-    uuid: s.u,
+    id: s.u,
+    root,
     sessionId: s.s,
     project: s.p,
     model: s.m,
     ts: new Date(s.t),
     isSidechain: s.x,
     fast: s.f === true,
+    effort: s.ef || undefined,
+    origin: s.og,
     input: s.i,
     output: s.o,
     cacheRead: s.cr,
     cacheWrite5m: s.c5,
     cacheWrite1h: s.c1,
+    webSearches: s.ws ?? 0,
+    usOnly: s.us === true,
   };
 }

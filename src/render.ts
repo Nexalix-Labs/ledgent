@@ -5,11 +5,12 @@
  * BY PROJECT → FORECAST → footer. 80-column discipline, the eight-token palette,
  * saturated color reserved for accent / success / danger.
  */
-import type { Report } from "./aggregate.js";
+import type { Bucketed, Report } from "./aggregate.js";
 import type { Insights } from "./insights.js";
 import { deriveInsights } from "./insights.js";
 import { renderCallout } from "./callout.js";
-import { RATES_AS_OF } from "./pricing.js";
+import { PAST_PRICES, RATES_AS_OF, US_ONLY } from "./pricing.js";
+import { startsLate, type Slice, type Snapshot } from "./snapshot.js";
 import {
   accent,
   bar,
@@ -21,6 +22,7 @@ import {
   pad,
   subtle,
   success,
+  tokens,
   visibleWidth,
 } from "./theme.js";
 
@@ -55,7 +57,13 @@ function headerStat(rep: Report): string[] {
     fg(rep.sessions.toLocaleString("en-US")) + " " + muted("sessions") + dot +
     fg(rep.turns.toLocaleString("en-US")) + " " + muted("turns") + dot +
     fg(String(rep.projects)) + " " + muted("projects");
-  return [IND + muted(`LAST ${rep.windowDays} DAYS`), line];
+  return [IND + muted(`LAST ${rep.windowDays} DAYS`), line, ...unpricedNote(rep.unpricedTokens)];
+}
+
+/** The total leaves these tokens out, so the reader has to see how many there are. */
+function unpricedNote(n: number): string[] {
+  if (!n) return [];
+  return [IND + danger(`+ ${tokens(n)} tokens`) + muted(" on models with no known price, not in dollars")];
 }
 
 function heroLine(ins: Insights): string {
@@ -85,7 +93,7 @@ function burn(rep: Report): string[] {
   // (~12/16), matching the design — proportional-to-total would leave even the
   // top bucket under half and the small ones invisible.
   const maxCost = Math.max(1, ...rep.buckets.map((b) => b.cost));
-  const rows = rep.buckets.map((b) => {
+  const rows = rep.buckets.filter((b) => b.key !== "webSearch" || b.cost > 0).map((b) => {
     const frac = (b.cost / maxCost) * 0.75;
     return (
       IND +
@@ -99,13 +107,15 @@ function burn(rep: Report): string[] {
 }
 
 function models(rep: Report, ins: Insights): string[] {
+  const nameW = Math.max(9, ...rep.byModel.map((m) => m.model.length));
   const header =
     IND +
-    l(subtle("model"), 9) + "  " +
+    l(subtle("model"), nameW) + "  " +
     r(subtle("spend"), 9) + "  " +
     r(subtle("share"), 6) + "   " +
     subtle("$ / 1k turns");
   const rows = rep.byModel.map((m) => {
+    if (m.cost === null) return IND + l(fg(m.model), nameW) + "  " + r(muted("unknown"), 9);
     const perK = m.turns > 0 ? (m.cost / m.turns) * 1000 : 0;
     const perKCell =
       m.turns > 0 && m.cost > 0 ? muted(`$${Math.round(perK).toLocaleString("en-US")}`) : subtle("—");
@@ -113,7 +123,7 @@ function models(rep: Report, ins: Insights): string[] {
     const share = rep.totalCost ? (m.cost / rep.totalCost) * 100 : 0;
     return (
       IND +
-      l(fg(m.model), 9) + "  " +
+      l(fg(m.model), nameW) + "  " +
       r(fg(money(m.cost)), 9) + "  " +
       r(muted(`${share.toFixed(0)}%`), 6) + "   " +
       perKCell + flag
@@ -126,6 +136,89 @@ function models(rep: Report, ins: Insights): string[] {
       IND + subtle("↳ ") +
         success(`×${s.factor.toFixed(0)} cost-per-turn spread`) +
         muted(` between ${s.hi} and ${s.lo}`),
+    );
+  }
+  return out;
+}
+
+/** Dollars per 1000 turns, over the turns whose price is known. */
+function perThousand(b: Bucketed): number {
+  return b.cost > 0 ? (b.cost / (b.turns - b.unpricedTurns)) * 1000 : 0;
+}
+
+function effortTable(rep: Report): string[] {
+  const header =
+    IND +
+    l(subtle("effort"), 9) + "  " +
+    r(subtle("spend"), 9) + "  " +
+    r(subtle("share"), 6) + "   " +
+    subtle("$ / 1k turns");
+  const rows = rep.byEffort.map((e) => {
+    const perK = perThousand(e);
+    const perKCell =
+      perK > 0 ? muted(`$${Math.round(perK).toLocaleString("en-US")}`) : subtle("—");
+    const share = rep.totalCost ? (e.cost / rep.totalCost) * 100 : 0;
+    return (
+      IND +
+      l(fg(e.effort), 9) + "  " +
+      r(fg(money(e.cost)), 9) + "  " +
+      r(muted(`${share.toFixed(0)}%`), 6) + "   " +
+      perKCell
+    );
+  });
+  const out = [head("BY EFFORT", "reasoning depth vs spend"), header, ...rows];
+
+  // Cheapest vs priciest tier by $/1k turns — same spread framing as BY MODEL,
+  // answering "does low actually cost less than max" straight from the data.
+  const priced = rep.byEffort
+    .map((e) => ({ effort: e.effort, perK: perThousand(e) }))
+    .filter((e) => e.perK > 0);
+  if (priced.length >= 2) {
+    const hi = priced.reduce((a, b) => (b.perK > a.perK ? b : a));
+    const lo = priced.reduce((a, b) => (b.perK < a.perK ? b : a));
+    if (lo.perK > 0) {
+      out.push(
+        IND + subtle("↳ ") +
+          success(`×${(hi.perK / lo.perK).toFixed(1)} cost-per-turn spread`) +
+          muted(` between ${hi.effort} and ${lo.effort}`),
+      );
+    }
+  }
+  return out;
+}
+
+function orchestration(rep: Report): string[] {
+  const header =
+    IND +
+    l(subtle("kind"), 9) + "  " +
+    r(subtle("spend"), 9) + "  " +
+    r(subtle("share"), 6) + "   " +
+    subtle("$ / 1k turns");
+  const rows = rep.byOrigin.map((o) => {
+    const perK = perThousand(o);
+    const perKCell =
+      perK > 0 ? muted(`$${Math.round(perK).toLocaleString("en-US")}`) : subtle("—");
+    const share = rep.totalCost ? (o.cost / rep.totalCost) * 100 : 0;
+    return (
+      IND +
+      l(fg(o.origin), 9) + "  " +
+      r(fg(money(o.cost)), 9) + "  " +
+      r(muted(`${share.toFixed(0)}%`), 6) + "   " +
+      perKCell
+    );
+  });
+  const out = [head("ORCHESTRATION", "main vs subagent vs workflow"), header, ...rows];
+
+  // "workflow" = a Workflow-tool run (ultracode). isSidechain alone can't tell
+  // this apart from a single Agent-tool dispatch, so this splits by where
+  // Claude Code actually wrote the transcript file — see origin in parse.ts.
+  const wf = rep.byOrigin.find((o) => o.origin === "workflow");
+  if (wf && wf.cost > 0) {
+    const share = rep.totalCost ? (wf.cost / rep.totalCost) * 100 : 0;
+    out.push(
+      IND + subtle("↳ ") +
+        muted("workflow = Workflow-tool runs (ultracode): ") +
+        accent(money(wf.cost)) + muted(` (${share.toFixed(0)}% of spend)`),
     );
   }
   return out;
@@ -182,11 +275,12 @@ function footer(): string[] {
 
 /** Auditable, dated rate note — the exact per-model rates the numbers used. */
 function ratesLines(rep: Report): string[] {
+  const usd = (n: number) => `$${Number(n.toFixed(4))}`;
   const parts = rep.byModel
     .filter((m) => rep.rates[m.model])
     .map((m) => {
       const rt = rep.rates[m.model]!;
-      return `${m.model} $${rt.input}/$${rt.output}${rt.estimated ? "~" : ""}`;
+      return `${m.model} ${usd(rt.input)}/${usd(rt.output)}/${usd(rt.cacheRead)}${rt.estimated ? "~" : ""}`;
     });
   // Version-keyed names made this list long enough to overrun W, so wrap it
   // here instead of letting the terminal break a rate mid-token. Width is
@@ -200,10 +294,16 @@ function ratesLines(rep: Report): string[] {
       rows.push(part);
     }
   }
+  const past = PAST_PRICES.filter((p) => rep.rates[p.model] && rep.from.getTime() < Date.parse(p.before)).map(
+    ({ model, before, price: p }) => `${model} before ${before}: ${usd(p.input)}/${usd(p.output)}/${usd(p.cacheRead)}`,
+  );
+  const long = Object.keys(rep.rates).some((k) => k.endsWith(":long"));
+  const us = rep.usOnlyTurns;
   return [
-    IND + subtle(`rates as of ${RATES_AS_OF} (USD per 1M tokens)`),
-    ...rows.map((r) => IND + subtle(r)),
-    IND + subtle("cache read ×0.1 · write 5m ×1.25 · write 1h ×2"),
+    IND + subtle(`rates as of ${RATES_AS_OF}, USD per 1M tokens: input/output/cache read`),
+    ...[...rows, ...past].map((r) => IND + subtle(r)),
+    IND + subtle("cache write 5m ×1.25 of input · 1h ×2" + (long ? " · :long = prompt over 100k tokens" : "")),
+    ...(us ? [IND + subtle(`US-only inference ×${US_ONLY} on ${us.toLocaleString("en-US")} turn${us === 1 ? "" : "s"}`)] : []),
   ];
 }
 
@@ -216,7 +316,7 @@ function aliasOf(rep: Report, project: string): string {
 
 function estNote(rep: Report): string[] {
   if (!rep.usedEstimatedPrice) return [];
-  return [IND + danger("~est") + subtle(" = no public price; override with --prices <file.json>")];
+  return [IND + danger("~est") + subtle(" = not on the published price page; override with --prices <file.json>")];
 }
 
 /** Full report — the P1 view. */
@@ -228,6 +328,8 @@ export function renderReport(rep: Report, topN = 5, redact = false): string {
     [heroLine(ins), heroSplit(rep, ins)],
     burn(rep),
     models(rep, ins),
+    effortTable(rep),
+    orchestration(rep),
     projects(rep, ins, topN, redact),
     forecast(ins),
     footer(),
@@ -245,16 +347,69 @@ export function renderBrief(rep: Report, redact = false): string {
   const label = (s: string) => l(muted(s), 13);
   const rows = [
     label("last " + rep.windowDays + " days") + accent(bold(money(rep.totalCost))) + " " + subtle("total"),
+    ...unpricedNote(rep.unpricedTokens).map((s) => s.slice(IND.length)),
     label("insight") + accent(bold(`${ins.hero.upkeepPct.toFixed(0)}%`)) + " " + fg("context upkeep,") + " " + muted("not intelligence"),
     topModel
-      ? label("top model") + fg(topModel.model) + " " + fg(money(topModel.cost)) + " " + subtle(`(${((topModel.cost / rep.totalCost) * 100).toFixed(0)}%)`)
+      ? label("top model") + fg(topModel.model) + " " + (topModel.cost === null ? muted("unknown") : fg(money(topModel.cost)) + " " + subtle(`(${((topModel.cost / rep.totalCost) * 100).toFixed(0)}%)`))
       : "",
     top
       ? label("top project") + fg(redact ? aliasOf(rep, top.project) : shortProject(top.project)) + " " + fg(money(top.cost)) + " " + subtle(`(${top.pct.toFixed(0)}%)`) + (ins.concentration ? " " + danger("▲") : "")
       : "",
-    ins.forecastFable > 0
-      ? label("forecast") + danger(`~${money(ins.forecastFable)}/mo`) + " " + subtle("Fable credits")
-      : label("forecast") + danger(`~${money(ins.forecastAnnual)}/yr`) + " " + subtle("API-equiv"),
+    label("forecast") + danger(`~${money(ins.forecastAnnual)}/yr`) + " " + subtle("API-equiv"),
   ].filter(Boolean);
   return "\n" + wordmark()[0] + "\n\n" + rows.map((x) => IND + x).join("\n") + "\n";
+}
+
+const costCell = (s: Slice) => (s.cost === null ? muted("unknown") : fg(money(s.cost)));
+
+/** The fact, not a verdict: a directory whose logs start late may simply be new. */
+function lateLogs(s: Snapshot): string[] {
+  const name = (root: string) => root.replace(/[\\/]projects[\\/]?$/, "").split(/[\\/]/).pop();
+  return s.roots.filter((r) => startsLate(s.month, r)).map((r) => `${name(r.root)} logs from ${r.firstLog}`);
+}
+
+/** What `ledgent snapshot` recorded: the month at a glance. */
+export function renderSnapshot(s: Snapshot): string {
+  const label = (t: string) => l(muted(t), 14);
+  const model = s.models[0]!;
+  const project = s.projects[0]!;
+  const rows = [
+    ...lateLogs(s).map((t, i) => label(i ? "" : "incomplete") + danger(t)),
+    label("tokens") + accent(bold(tokens(s.tokens.total))),
+    label("cost") + costCell(s) + " " + subtle("API-equiv"),
+    ...unpricedNote(s.unpricedTokens).map((t) => t.slice(IND.length)),
+    label("responses") + fg(s.responses.toLocaleString("en-US")) + " " + muted(`in ${s.sessions.toLocaleString("en-US")} sessions`),
+    label("top model") + fg(model.model) + " " + muted(tokens(model.tokens.total)) + " " + costCell(model),
+    label("top project") + fg(shortProject(project.project)) + " " + muted(tokens(project.tokens.total)) + " " + costCell(project),
+    label("heaviest day") + fg(s.heaviestDay.day) + " " + muted(tokens(s.heaviestDay.tokens.total)) + " " + costCell(s.heaviestDay),
+  ];
+  const title = head(`SNAPSHOT ${s.month}`, `${s.firstDay} to ${s.lastDay}`);
+  return "\n" + [title, ...rows.map((x) => IND + x)].join("\n") + "\n";
+}
+
+/** Every recorded month, one line each. */
+export function renderHistory(all: Snapshot[]): string {
+  const row = (month: string, tok: string, cost: string, responses: string, model: string) =>
+    IND + l(month, 9) + r(tok, 9) + "  " + r(cost, 10) + "  " + r(responses, 11) + "   " + model;
+  const rows = all.map((s) =>
+    row(
+      fg(s.month) + (s.partial ? danger("*") : ""),
+      fg(tokens(s.tokens.total)),
+      costCell(s) + (s.cost !== null && s.unpricedTokens ? danger("+") : " "),
+      muted(s.responses.toLocaleString("en-US")),
+      fg(s.models[0]!.model),
+    ),
+  );
+  const out = [
+    head("HISTORY", "recorded months"),
+    row(subtle("month"), subtle("tokens"), subtle("cost") + " ", subtle("responses"), subtle("top model")),
+    ...rows,
+  ];
+  if (all.some((s) => s.cost !== null && s.unpricedTokens)) {
+    out.push(IND + danger("+") + subtle(" = plus tokens on models with no known price, not in dollars"));
+  }
+  for (const s of all) {
+    for (const t of lateLogs(s)) out.push(IND + danger("*") + subtle(` ${s.month} is incomplete: ${t}`));
+  }
+  return "\n" + out.join("\n") + "\n";
 }
