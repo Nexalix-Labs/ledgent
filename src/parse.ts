@@ -7,6 +7,9 @@ import { join } from "node:path";
 import { deserialize, loadCache, saveCache, serialize, type FileEntry } from "./cache.js";
 import type { UsageBuckets } from "./pricing.js";
 
+/** Where a turn ran: the main thread, a plain `Agent`-tool dispatch, or a `Workflow` run (ultracode). */
+export type Origin = "main" | "subagent" | "workflow";
+
 export interface UsageRecord extends UsageBuckets {
   uuid: string;
   sessionId: string;
@@ -15,6 +18,24 @@ export interface UsageRecord extends UsageBuckets {
   ts: Date;
   isSidechain: boolean;
   fast: boolean; // usage.speed === "fast" — Opus fast mode bills at 2x
+  effort?: string; // low | medium | high | xhigh | max — absent for models without extended thinking
+  origin: Origin;
+}
+
+/**
+ * Claude Code writes spawned agents to their own *.jsonl files rather than
+ * inline in the main transcript, and Workflow runs nest one directory deeper
+ * than a plain `Agent`-tool dispatch:
+ *   <session>/subagents/agent-<id>.jsonl                        -> single Agent-tool call
+ *   <session>/subagents/workflows/wf_<id>/agent-<id>.jsonl      -> Workflow run (ultracode)
+ * This is a sharper signal than `isSidechain` (true for both cases) for
+ * separating real multi-agent orchestration from an ordinary subagent dispatch.
+ */
+function originOf(file: string): Origin {
+  const norm = file.replace(/\\/g, "/");
+  if (norm.includes("/subagents/workflows/")) return "workflow";
+  if (norm.includes("/subagents/")) return "subagent";
+  return "main";
 }
 
 /** Default location of Claude Code session logs. Respects CLAUDE_CONFIG_DIR. */
@@ -57,7 +78,7 @@ function num(v: unknown): number {
 }
 
 /** Pull a UsageRecord out of one assistant event, or null if not billable. */
-function toRecord(o: any): UsageRecord | null {
+function toRecord(o: any, origin: Origin): UsageRecord | null {
   if (o?.type !== "assistant") return null;
   const msg = o.message;
   const usage = msg?.usage;
@@ -81,6 +102,8 @@ function toRecord(o: any): UsageRecord | null {
     ts,
     isSidechain: o.isSidechain === true,
     fast: usage.speed === "fast",
+    effort: typeof o.effort === "string" && o.effort ? o.effort : undefined,
+    origin,
     input: num(usage.input_tokens),
     output: num(usage.output_tokens),
     cacheRead: num(usage.cache_read_input_tokens),
@@ -99,6 +122,7 @@ export interface ParseResult {
 /** Parse one JSONL file into its billable records (no window/project filtering). */
 async function parseFile(file: string): Promise<{ records: UsageRecord[]; lines: number; errors: number }> {
   const records: UsageRecord[] = [];
+  const origin = originOf(file);
   let lines = 0;
   let errors = 0;
   const rl = createInterface({
@@ -115,7 +139,7 @@ async function parseFile(file: string): Promise<{ records: UsageRecord[]; lines:
       errors++;
       continue;
     }
-    const rec = toRecord(o);
+    const rec = toRecord(o, origin);
     if (rec) records.push(rec);
   }
   return { records, lines, errors };

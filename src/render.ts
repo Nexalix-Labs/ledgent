@@ -131,6 +131,85 @@ function models(rep: Report, ins: Insights): string[] {
   return out;
 }
 
+function effortTable(rep: Report): string[] {
+  const header =
+    IND +
+    l(subtle("effort"), 9) + "  " +
+    r(subtle("spend"), 9) + "  " +
+    r(subtle("share"), 6) + "   " +
+    subtle("$ / 1k turns");
+  const rows = rep.byEffort.map((e) => {
+    const perK = e.turns > 0 ? (e.cost / e.turns) * 1000 : 0;
+    const perKCell =
+      e.turns > 0 && e.cost > 0 ? muted(`$${Math.round(perK).toLocaleString("en-US")}`) : subtle("—");
+    const share = rep.totalCost ? (e.cost / rep.totalCost) * 100 : 0;
+    return (
+      IND +
+      l(fg(e.effort), 9) + "  " +
+      r(fg(money(e.cost)), 9) + "  " +
+      r(muted(`${share.toFixed(0)}%`), 6) + "   " +
+      perKCell
+    );
+  });
+  const out = [head("BY EFFORT", "reasoning depth vs spend"), header, ...rows];
+
+  // Cheapest vs priciest tier by $/1k turns — same spread framing as BY MODEL,
+  // answering "does low actually cost less than max" straight from the data.
+  const priced = rep.byEffort.filter((e) => e.turns > 0 && e.cost > 0).map((e) => ({
+    effort: e.effort,
+    perK: (e.cost / e.turns) * 1000,
+  }));
+  if (priced.length >= 2) {
+    const hi = priced.reduce((a, b) => (b.perK > a.perK ? b : a));
+    const lo = priced.reduce((a, b) => (b.perK < a.perK ? b : a));
+    if (lo.perK > 0) {
+      out.push(
+        IND + subtle("↳ ") +
+          success(`×${(hi.perK / lo.perK).toFixed(1)} cost-per-turn spread`) +
+          muted(` between ${hi.effort} and ${lo.effort}`),
+      );
+    }
+  }
+  return out;
+}
+
+function orchestration(rep: Report): string[] {
+  const header =
+    IND +
+    l(subtle("kind"), 9) + "  " +
+    r(subtle("spend"), 9) + "  " +
+    r(subtle("share"), 6) + "   " +
+    subtle("$ / 1k turns");
+  const rows = rep.byOrigin.map((o) => {
+    const perK = o.turns > 0 ? (o.cost / o.turns) * 1000 : 0;
+    const perKCell =
+      o.turns > 0 && o.cost > 0 ? muted(`$${Math.round(perK).toLocaleString("en-US")}`) : subtle("—");
+    const share = rep.totalCost ? (o.cost / rep.totalCost) * 100 : 0;
+    return (
+      IND +
+      l(fg(o.origin), 9) + "  " +
+      r(fg(money(o.cost)), 9) + "  " +
+      r(muted(`${share.toFixed(0)}%`), 6) + "   " +
+      perKCell
+    );
+  });
+  const out = [head("ORCHESTRATION", "main vs subagent vs workflow"), header, ...rows];
+
+  // "workflow" = a Workflow-tool run (ultracode). isSidechain alone can't tell
+  // this apart from a single Agent-tool dispatch, so this splits by where
+  // Claude Code actually wrote the transcript file — see origin in parse.ts.
+  const wf = rep.byOrigin.find((o) => o.origin === "workflow");
+  if (wf && wf.cost > 0) {
+    const share = rep.totalCost ? (wf.cost / rep.totalCost) * 100 : 0;
+    out.push(
+      IND + subtle("↳ ") +
+        muted("workflow = Workflow-tool runs (ultracode): ") +
+        accent(money(wf.cost)) + muted(` (${share.toFixed(0)}% of spend)`),
+    );
+  }
+  return out;
+}
+
 function projects(rep: Report, ins: Insights, topN: number, redact: boolean): string[] {
   const shown = rep.byProject.slice(0, topN);
   const rows = shown.map((p) => {
@@ -228,6 +307,8 @@ export function renderReport(rep: Report, topN = 5, redact = false): string {
     [heroLine(ins), heroSplit(rep, ins)],
     burn(rep),
     models(rep, ins),
+    effortTable(rep),
+    orchestration(rep),
     projects(rep, ins, topN, redact),
     forecast(ins),
     footer(),

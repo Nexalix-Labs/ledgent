@@ -54,6 +54,10 @@ export interface Report {
   byModel: Array<{ model: string; estimated: boolean } & Bucketed>;
   /** Effective per-model input/output rates used (reflects --prices) — auditability. */
   rates: Record<string, { input: number; output: number; estimated: boolean }>;
+  /** Reasoning-effort tiers (low/medium/high/xhigh/max); "n/a" = model has no effort field. */
+  byEffort: Array<{ effort: string } & Bucketed>;
+  /** main thread vs plain Agent-tool dispatch vs Workflow run (ultracode). */
+  byOrigin: Array<{ origin: string } & Bucketed>;
   byProject: ProjectRow[];
   topSessions: SessionRow[];
   mainCost: number;
@@ -88,6 +92,8 @@ export function buildReport(
   topN = 10,
 ): Report {
   const byModel = new Map<string, Bucketed>();
+  const byEffort = new Map<string, Bucketed>();
+  const byOrigin = new Map<string, Bucketed>();
   const bySession = new Map<string, SessionRow>();
   const sessionModelTokens = new Map<string, Map<string, number>>();
   const sessionProjectTurns = new Map<string, Map<string, number>>();
@@ -133,6 +139,15 @@ export function buildReport(
     let mb = byModel.get(mk);
     if (!mb) byModel.set(mk, (mb = empty()));
     add(mb, r, cost);
+
+    const ek = r.effort ?? "n/a";
+    let eb = byEffort.get(ek);
+    if (!eb) byEffort.set(ek, (eb = empty()));
+    add(eb, r, cost);
+
+    let ob = byOrigin.get(r.origin);
+    if (!ob) byOrigin.set(r.origin, (ob = empty()));
+    add(ob, r, cost);
 
     let sr = bySession.get(r.sessionId);
     if (!sr) {
@@ -190,6 +205,23 @@ export function buildReport(
     .map(([model, b]) => ({ model, estimated: priceFor(model, overrides).estimated === true, ...b }))
     .sort((a, b) => b.cost - a.cost);
 
+  // Fixed rank (not cost-desc) so the table reads as a progression, low -> max,
+  // making the per-tier cost climb legible at a glance. "n/a" (no effort field
+  // on the model/turn) sorts last.
+  const EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"];
+  const effortRows = [...byEffort.entries()]
+    .map(([effort, b]) => ({ effort, ...b }))
+    .sort((a, b) => {
+      const ai = EFFORT_ORDER.indexOf(a.effort);
+      const bi = EFFORT_ORDER.indexOf(b.effort);
+      return (ai < 0 ? EFFORT_ORDER.length : ai) - (bi < 0 ? EFFORT_ORDER.length : bi);
+    });
+
+  const ORIGIN_ORDER = ["main", "subagent", "workflow"];
+  const originRows = [...byOrigin.entries()]
+    .map(([origin, b]) => ({ origin, ...b }))
+    .sort((a, b) => ORIGIN_ORDER.indexOf(a.origin) - ORIGIN_ORDER.indexOf(b.origin));
+
   const rates: Record<string, { input: number; output: number; estimated: boolean }> = {};
   for (const m of modelRows) {
     const p = priceFor(m.model, overrides);
@@ -243,6 +275,8 @@ export function buildReport(
     contextUpkeepPct,
     byModel: modelRows,
     rates,
+    byEffort: effortRows,
+    byOrigin: originRows,
     byProject,
     topSessions,
     mainCost,

@@ -11,13 +11,14 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { UsageRecord } from "./parse.js";
+import type { Origin, UsageRecord } from "./parse.js";
 
 const CACHE_DIR = join(homedir(), ".ledgent");
 const CACHE_FILE = join(CACHE_DIR, "cache.json");
-// v2 added the fast-mode flag; v1 entries predate it and would read back as
-// standard speed, understating an Opus fast turn by half. Bump = full re-parse.
-const CACHE_VERSION = 2;
+// v3 added effort + origin (main/subagent/workflow); earlier entries predate
+// them and would read back as "n/a" effort and "main" origin for everything,
+// hiding all subagent/workflow spend. Bump = full re-parse.
+const CACHE_VERSION = 3;
 
 /** Compact on-disk record — short keys keep the cache file small. */
 interface SerRecord {
@@ -28,6 +29,8 @@ interface SerRecord {
   t: number; // epoch ms
   x: boolean; // isSidechain
   f: boolean; // fast mode
+  ef: string; // effort, "" if absent
+  og: Origin;
   i: number;
   o: number;
   cr: number;
@@ -76,6 +79,8 @@ export function serialize(r: UsageRecord): SerRecord {
     t: r.ts.getTime(),
     x: r.isSidechain,
     f: r.fast,
+    ef: r.effort ?? "",
+    og: r.origin,
     i: r.input,
     o: r.output,
     cr: r.cacheRead,
@@ -93,6 +98,8 @@ export function deserialize(s: SerRecord): UsageRecord {
     ts: new Date(s.t),
     isSidechain: s.x,
     fast: s.f === true,
+    effort: s.ef || undefined,
+    origin: s.og,
     input: s.i,
     output: s.o,
     cacheRead: s.cr,
