@@ -57,7 +57,11 @@ export async function allRoots(): Promise<string[]> {
   return [...new Set(roots)].filter((r) => existsSync(r));
 }
 
-/** Every *.jsonl under root (recursive), skipping files untouched since `since`. */
+/**
+ * Every log under root (recursive), skipping files untouched since `since`:
+ * transcripts (*.jsonl) and the side calls Claude Code keeps next to them
+ * (<session>/subagents/model-calls/calls.jsonl.record).
+ */
 async function listSessionFiles(root: string, since?: Date): Promise<string[]> {
   const out: string[] = [];
   let entries: Dirent[];
@@ -72,7 +76,7 @@ async function listSessionFiles(root: string, since?: Date): Promise<string[]> {
       out.push(...(await listSessionFiles(full, since)));
       continue;
     }
-    if (!ent.isFile() || !ent.name.endsWith(".jsonl")) continue;
+    if (!ent.isFile() || !/\.jsonl(\.record)?$/.test(ent.name)) continue;
     if (since) {
       try {
         const s = await stat(full);
@@ -130,6 +134,23 @@ function toRecord(o: any, root: string, origin: Origin): UsageRecord | null {
   };
 }
 
+/**
+ * A side call (made by a plugin, say) is logged as two lines: the reply, with the
+ * response id and zeroed usage, then its `came` line with the real usage. Joined
+ * here into the assistant line a transcript would have had. A call with no reply
+ * line has no response id, so it could not be told apart from a logged response,
+ * and is left out. Calls that log no usage at all (WebFetch, recap) stay unseen.
+ */
+function joinSideCall(o: any, replies: Map<string, any>): any {
+  if (o?.type === "assistant") {
+    replies.set(o.uuid, o.message);
+    return null;
+  }
+  const usage = o?.attachment?.came?.usage;
+  const reply = usage && replies.get(o.parentUuid);
+  return reply?.id ? { ...o, type: "assistant", message: { ...reply, usage } } : null;
+}
+
 export interface ParseResult {
   records: UsageRecord[];
   filesScanned: number;
@@ -151,6 +172,7 @@ function keepFinal(into: Map<string, UsageRecord>, rec: UsageRecord): void {
 async function parseFile(file: string, root: string): Promise<{ records: UsageRecord[]; lines: number; errors: number }> {
   const byId = new Map<string, UsageRecord>();
   const origin = originOf(file);
+  const replies = file.endsWith(".record") ? new Map<string, any>() : null;
   let lines = 0;
   let errors = 0;
   const rl = createInterface({
@@ -167,7 +189,7 @@ async function parseFile(file: string, root: string): Promise<{ records: UsageRe
       errors++;
       continue;
     }
-    const rec = toRecord(o, root, origin);
+    const rec = toRecord(replies ? joinSideCall(o, replies) : o, root, origin);
     if (rec) keepFinal(byId, rec);
   }
   return { records: [...byId.values()], lines, errors };

@@ -96,6 +96,39 @@ test("without message.id the key is requestId, then the line's own uuid", async 
   assert.deepEqual(records.map((r) => r.output).sort((a, b) => a - b), [9, 11, 11]);
 });
 
+/**
+ * A side call as Claude Code keeps it in subagents/model-calls/calls.jsonl.record:
+ * the reply names the response with zeroed usage, the next line has the real one.
+ */
+function sideCall(id: string | undefined, output: number) {
+  const reply = `reply-${++n}`;
+  const at = { sessionId: "s1", cwd: "/work/demo", timestamp: "2026-12-10T12:00:00.000Z" };
+  const zero = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
+  const usage = { ...zero, input_tokens: 2000, output_tokens: output };
+  return [
+    { type: "attachment", uuid: `sent-${n}`, ...at, attachment: { type: "model_call", source: "complete", sent: { model: "claude-opus-5-6" } } },
+    { type: "assistant", uuid: reply, ...at, message: { id, model: "claude-opus-5-6", usage: zero } },
+    { type: "attachment", uuid: `came-${n}`, parentUuid: reply, ...at, attachment: { type: "model_call", source: "complete", came: { requestId: `req-${n}`, usage } } },
+  ];
+}
+
+test("side calls outside the transcripts count once, and only with a response id", async () => {
+  const root = logs("side-calls", {
+    "p/s1.jsonl": [line("msg_a", 500), line("msg_both", 70, {}, "claude-opus-5-6")],
+    "p/s1/subagents/model-calls/calls.jsonl.record": [
+      ...sideCall("msg_side", 40),
+      ...sideCall("msg_both", 70), // also in the transcript above
+      ...sideCall(undefined, 9000), // nothing to tell it apart by
+    ],
+  });
+  for (const pass of ["parsed", "cached"]) {
+    const { records } = await collect({ roots: [root] });
+    assert.deepEqual(records.map((r) => [r.id, r.output]).sort(), [["msg_a", 500], ["msg_both", 70], ["msg_side", 40]], pass);
+    const side = records.find((r) => r.id === "msg_side")!;
+    assert.deepEqual([side.model, side.input, side.project], ["claude-opus-5-6", 2000, "/work/demo"], pass);
+  }
+});
+
 /** Price a set of log lines the way `ledgent report` does. */
 async function reportOf(name: string, lines: unknown[]) {
   const { records } = await collect({ roots: [logs(name, { "p/s1.jsonl": lines })] });
