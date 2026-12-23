@@ -1,9 +1,10 @@
 import type { UsageRecord } from "./parse.js";
-import { costParts, priceFor, priceKey, type ModelPrice } from "./pricing.js";
+import { costParts, priceFor, priceKey, ZERO, type ModelPrice } from "./pricing.js";
 
 export interface Bucketed {
   cost: number;
   turns: number;
+  unpricedTurns: number; // turns whose cost is unknown, so a per-turn average must skip them
   input: number;
   output: number;
   cacheRead: number;
@@ -49,11 +50,14 @@ export interface Report {
   totalCacheWrite: number;
   /** Cost split across the five priced buckets, sorted by cost desc. Sums to totalCost. */
   buckets: BucketSlice[];
+  /** Tokens on models with no known price. Counted above, absent from every dollar figure. */
+  unpricedTokens: number;
   /** Share of total cost that is cache read + cache write — the "context upkeep" number. */
   contextUpkeepPct: number;
-  byModel: Array<{ model: string; estimated: boolean } & Bucketed>;
-  /** Effective per-model input/output rates used (reflects --prices) — auditability. */
-  rates: Record<string, { input: number; output: number; estimated: boolean }>;
+  /** cost is null when the model's price is unknown. */
+  byModel: Array<{ model: string; estimated: boolean; cost: number | null } & Omit<Bucketed, "cost">>;
+  /** Effective per-model rates used (reflects --prices), so the numbers can be audited. */
+  rates: Record<string, { input: number; output: number; cacheRead: number; estimated: boolean }>;
   /** Reasoning-effort tiers (low/medium/high/xhigh/max); "n/a" = model has no effort field. */
   byEffort: Array<{ effort: string } & Bucketed>;
   /** main thread vs plain Agent-tool dispatch vs Workflow run (ultracode). */
@@ -66,12 +70,13 @@ export interface Report {
 }
 
 function empty(): Bucketed {
-  return { cost: 0, turns: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+  return { cost: 0, turns: 0, unpricedTurns: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 }
 
-function add(b: Bucketed, r: UsageRecord, cost: number): void {
+function add(b: Bucketed, r: UsageRecord, cost: number, priced: boolean): void {
   b.cost += cost;
   b.turns += 1;
+  if (!priced) b.unpricedTurns += 1;
   b.input += r.input;
   b.output += r.output;
   b.cacheRead += r.cacheRead;
@@ -104,13 +109,16 @@ export function buildReport(
   let mainCost = 0;
   let subagentCost = 0;
   let usedEstimatedPrice = false;
+  let unpricedTokens = 0;
   let from = Infinity;
   let to = -Infinity;
 
   for (const r of records) {
-    const price = priceFor(r.model, overrides, r.fast);
-    if (price.estimated) usedEstimatedPrice = true;
-    const parts = costParts(r, price);
+    const prompt = r.input + r.cacheRead + r.cacheWrite5m + r.cacheWrite1h;
+    const price = priceFor(r.model, overrides, r.fast, r.ts, prompt);
+    if (price?.estimated) usedEstimatedPrice = true;
+    if (!price) unpricedTokens += prompt + r.output;
+    const parts = costParts(r, price ?? ZERO);
     const cost = parts.input + parts.output + parts.cacheRead + parts.cacheWrite5m + parts.cacheWrite1h;
     totalCost += cost;
     if (r.isSidechain) subagentCost += cost;
@@ -133,21 +141,21 @@ export function buildReport(
       if (t > to) to = t;
     }
 
-    // Fast turns group separately (the key carries ":fast") — folding them in
-    // would print one rate for a row billed at two.
-    const mk = priceKey(r.model, r.fast) || r.model;
+    // Fast turns and long prompts group separately (the key carries ":fast" or
+    // ":long"): folding them in would print one rate for a row billed at two.
+    const mk = priceKey(r.model, r.fast, prompt) || r.model;
     let mb = byModel.get(mk);
     if (!mb) byModel.set(mk, (mb = empty()));
-    add(mb, r, cost);
+    add(mb, r, cost, price !== null);
 
     const ek = r.effort ?? "n/a";
     let eb = byEffort.get(ek);
     if (!eb) byEffort.set(ek, (eb = empty()));
-    add(eb, r, cost);
+    add(eb, r, cost, price !== null);
 
     let ob = byOrigin.get(r.origin);
     if (!ob) byOrigin.set(r.origin, (ob = empty()));
-    add(ob, r, cost);
+    add(ob, r, cost, price !== null);
 
     let sr = bySession.get(r.sessionId);
     if (!sr) {
@@ -163,7 +171,7 @@ export function buildReport(
         }),
       );
     }
-    add(sr, r, cost);
+    add(sr, r, cost, price !== null);
     if (Number.isFinite(t)) {
       if (t < sr.start.getTime()) sr.start = r.ts;
       if (t > sr.end.getTime()) sr.end = r.ts;
@@ -202,8 +210,11 @@ export function buildReport(
   }
 
   const modelRows = [...byModel.entries()]
-    .map(([model, b]) => ({ model, estimated: priceFor(model, overrides).estimated === true, ...b }))
-    .sort((a, b) => b.cost - a.cost);
+    .map(([model, b]) => {
+      const p = priceFor(model, overrides);
+      return { model, estimated: p?.estimated === true, ...b, cost: p ? b.cost : null };
+    })
+    .sort((a, b) => (b.cost ?? -1) - (a.cost ?? -1));
 
   // Fixed rank (not cost-desc) so the table reads as a progression, low -> max,
   // making the per-tier cost climb legible at a glance. "n/a" (no effort field
@@ -222,10 +233,10 @@ export function buildReport(
     .map(([origin, b]) => ({ origin, ...b }))
     .sort((a, b) => ORIGIN_ORDER.indexOf(a.origin) - ORIGIN_ORDER.indexOf(b.origin));
 
-  const rates: Record<string, { input: number; output: number; estimated: boolean }> = {};
+  const rates: Report["rates"] = {};
   for (const m of modelRows) {
     const p = priceFor(m.model, overrides);
-    rates[m.model] = { input: p.input, output: p.output, estimated: p.estimated === true };
+    if (p) rates[m.model] = { input: p.input, output: p.output, cacheRead: p.cacheRead, estimated: p.estimated === true };
   }
 
   const byProject: ProjectRow[] = [...projectAgg.entries()]
@@ -272,6 +283,7 @@ export function buildReport(
     totalCacheRead: bTok.cacheRead,
     totalCacheWrite: bTok.cacheWrite5m + bTok.cacheWrite1h,
     buckets,
+    unpricedTokens,
     contextUpkeepPct,
     byModel: modelRows,
     rates,

@@ -4,13 +4,14 @@
  * Buckets map 1:1 to Anthropic usage fields, which are mutually exclusive:
  *   input       -> usage.input_tokens                 (fresh, uncached)
  *   output      -> usage.output_tokens
- *   cacheRead   -> usage.cache_read_input_tokens      (0.1x input)
+ *   cacheRead   -> usage.cache_read_input_tokens      (0.025x to 0.1x input)
  *   cacheWrite5m-> usage.cache_creation.ephemeral_5m  (1.25x input)
  *   cacheWrite1h-> usage.cache_creation.ephemeral_1h  (2.0x input)
  *
- * Numbers below are public Anthropic tiers where known, flagged `estimated`
- * where the model has no public price. Override any of it with a JSON file
- * passed via `--prices <file>` (same shape, partial allowed).
+ * Numbers below are Anthropic's published rates, flagged `estimated` where the
+ * page does not list the model. Another vendor's model has no price here at all.
+ * Override any of it with a JSON file passed via `--prices <file>` (same shape,
+ * partial allowed for models that have a built-in rate).
  */
 export interface ModelPrice {
   input: number;
@@ -21,12 +22,13 @@ export interface ModelPrice {
   estimated?: boolean;
 }
 
-// Derive the four cache/input rates from a base input+output pair.
-function tier(input: number, output: number, estimated = false): ModelPrice {
+// Derive the cache rates from a base input+output pair. Writes cost the same
+// multiple on every model; reads do not, so that multiple is an argument.
+function tier(input: number, output: number, readRate = 0.1, estimated = false): ModelPrice {
   return {
     input,
     output,
-    cacheRead: input * 0.1,
+    cacheRead: input * readRate,
     cacheWrite5m: input * 1.25,
     cacheWrite1h: input * 2.0,
     estimated,
@@ -35,21 +37,25 @@ function tier(input: number, output: number, estimated = false): ModelPrice {
 
 /**
  * Public Anthropic sticker prices per 1M tokens, keyed `family-version`
- * (source: platform.claude.com/docs/en/about-claude/pricing, read 2026-08-16).
+ * (source: platform.claude.com/docs/en/about-claude/pricing, read 2026-12-23).
  *
  * The version is part of the key because the rate moves within a family: Sonnet
  * 5 bills $2/$10 while Sonnet 4.6 bills $3/$15, and the retired Opus 4.1 is 3x
- * the current Opus. Collapsing to a bare `sonnet`/`opus` would misprice any log
- * that mixes generations — which every long-lived ~/.claude/projects does.
+ * Opus 5. Collapsing to a bare `sonnet`/`opus` would misprice any log that mixes
+ * generations, which every long-lived ~/.claude/projects does.
  *
- * Claude 4.6 and later carry the full 1M context at one flat rate (no
- * long-context premium tier); Haiku 4.5 is a 200K model. Neither affects the
- * math here — context size never changes the per-token price.
- * Cache read/write multipliers (0.1x / 1.25x / 2x) are derived in tier().
+ * Cache reads are 0.025x input on Fable/Mythos 5.1 and later, 0.05x on
+ * Opus/Sonnet 5.5 and later, 0.1x on everything else.
  */
 export const PRICES: Record<string, ModelPrice> = {
+  "fable-5.2": tier(8, 40, 0.025),
+  "fable-5.1": tier(10, 50, 0.025),
   "fable-5": tier(10, 50),
+  "mythos-5.2": tier(8, 40, 0.025),
+  "mythos-5.1": tier(10, 50, 0.025),
   "mythos-5": tier(10, 50),
+  "opus-5.6": tier(4, 20, 0.05),
+  "opus-5.5": tier(4, 20, 0.05),
   "opus-5": tier(5, 25),
   "opus-4.8": tier(5, 25),
   "opus-4.7": tier(5, 25),
@@ -57,32 +63,56 @@ export const PRICES: Record<string, ModelPrice> = {
   "opus-4.5": tier(5, 25),
   "opus-4.1": tier(15, 75),
   "opus-4": tier(15, 75),
-  // Sonnet 5's $2/$10 launch rate is now the standard price — the increase to
-  // $3/$15 once scheduled for 2026-09-01 was cancelled, not deferred.
+  "sonnet-5.6": tier(2, 10, 0.05),
+  "sonnet-5.5": tier(2, 10, 0.05),
   "sonnet-5": tier(2, 10),
   "sonnet-4.6": tier(3, 15),
   "sonnet-4.5": tier(3, 15),
   "sonnet-4": tier(3, 15),
+  "haiku-5.5": tier(0.1, 0.5),
   "haiku-4.5": tier(1, 5),
-  "haiku-3.5": tier(0.8, 4),
+  // Off the page since its retirement: the last published rate, read 2026-08-16.
+  "haiku-3.5": tier(0.8, 4, 0.1, true),
 };
 
 /**
  * Fast mode (`usage.speed === "fast"`, what Claude Code's /fast toggles) is the
- * same model served at higher output speed for double the rate. Opus 5 and 4.8
- * only — every other family keeps its standard rate regardless of the flag.
+ * same model served at higher output speed for double the rate. A model that is
+ * not here keeps its standard rate regardless of the flag.
  */
 export const FAST_PRICES: Record<string, ModelPrice> = {
+  "fable-5.2": tier(16, 80, 0.025),
+  "mythos-5.2": tier(16, 80, 0.025),
+  "opus-5.6": tier(8, 40, 0.05),
+  "opus-5.5": tier(8, 40, 0.05),
   "opus-5": tier(10, 50),
-  "opus-4.8": tier(10, 50),
+  // Fast mode left this model, and the page, on 2026-11-30. Older logs keep it.
+  "opus-4.8": tier(10, 50, 0.1, true),
 };
+
+/**
+ * Haiku 5.5 charges more for the whole request once its prompt (fresh input,
+ * cache reads and cache writes together) is over 100,000 tokens. No other model
+ * is priced by prompt length.
+ */
+export const LONG_PRICES: Record<string, ModelPrice> = {
+  "haiku-5.5": tier(0.5, 2.5),
+};
+const LONG_PROMPT = 100_000;
+
+/** Rates that moved. A turn is billed at the price of its own day (UTC). */
+export const PAST_PRICES: Array<{ model: string; before: string; price: ModelPrice }> = [
+  // Cache reads cut from 0.1x to 0.05x, platform.claude.com release notes.
+  { model: "sonnet-5.5", before: "2026-10-07", price: tier(2, 10) },
+];
 
 /** When the built-in rates were last sourced. Prices are data with a date, not
  *  eternal constants — they have already changed more than once. Shown in output. */
-export const RATES_AS_OF = "2026-08-16";
+export const RATES_AS_OF = "2026-12-23";
 
-const ZERO: ModelPrice = tier(0, 0);
+export const ZERO: ModelPrice = tier(0, 0);
 const FAST_SUFFIX = ":fast";
+const LONG_SUFFIX = ":long";
 const FAMILIES = ["opus", "sonnet", "haiku", "fable", "mythos"];
 
 /**
@@ -119,21 +149,25 @@ function vcmp(a: string, b: string): number {
 
 /**
  * Collapse a raw model id to a pricing key of `family-version`, plus `:fast`
- * for fast mode.
+ * for fast mode or `:long` for a prompt past the model's length threshold.
  *   claude-opus-4-8[1m]      -> opus-4.8
  *   claude-sonnet-5          -> sonnet-5
  *   claude-3-5-haiku-2024... -> haiku-3.5
  *   claude-opus-5 (fast)     -> opus-5:fast
+ *   claude-haiku-5-5 (150k)  -> haiku-5.5:long
  *   runware:100@1            -> "" (not an Anthropic model)
  *   <synthetic>              -> "" (never billed)
  * Idempotent: the report groups rows by this key and then prices each group by
  * feeding the key straight back in, so priceKey(priceKey(x)) === priceKey(x).
  */
-export function priceKey(model: string, fast = false): string {
+export function priceKey(model: string, fast = false, prompt = 0): string {
   const p = split(model);
   if (!p) return "";
-  const isFast = fast || model.toLowerCase().endsWith(FAST_SUFFIX);
-  return p.family + (p.version ? "-" + p.version : "") + (isFast ? FAST_SUFFIX : "");
+  const raw = model.toLowerCase();
+  const key = p.family + (p.version ? "-" + p.version : "");
+  if (fast || raw.endsWith(FAST_SUFFIX)) return key + FAST_SUFFIX;
+  const long = raw.endsWith(LONG_SUFFIX) || (prompt > LONG_PROMPT && lookup(LONG_PRICES, key, false) !== null);
+  return key + (long ? LONG_SUFFIX : "");
 }
 
 /**
@@ -143,9 +177,9 @@ export function priceKey(model: string, fast = false): string {
  * older one. Approximations are flagged `estimated`.
  *
  * `clampOldest` decides what happens below the oldest entry. The standard table
- * clamps — a pre-catalogue Sonnet is still a Sonnet. The fast table must not:
- * a model older than the first fast-capable one never had fast mode, so it
- * falls through to its standard rate instead of inheriting a 2x premium.
+ * clamps: a pre-catalogue Sonnet is still a Sonnet. The premium tables must not:
+ * a model older than the first one with a premium never had it, so it falls
+ * through to its standard rate instead of inheriting the surcharge.
  */
 function lookup(
   table: Record<string, ModelPrice>,
@@ -167,24 +201,28 @@ function lookup(
   return { ...table[pick]!, estimated: true };
 }
 
+/**
+ * Rate for one turn: `when` picks the price of its day, `prompt` (all input
+ * tokens, cached or not) the length tier. null means the price is unknown, as
+ * for another vendor's model that ran through Claude Code: charging nothing or
+ * charging Claude's rate would both be wrong.
+ * (<synthetic> is filtered out upstream in parse.ts and never reaches here.)
+ */
 export function priceFor(
   model: string,
   overrides: Record<string, Partial<ModelPrice>> = {},
   fast = false,
-): ModelPrice {
-  const key = priceKey(model, fast);
-  // Not an Anthropic model — third-party ids do land in these logs. No public
-  // rate to apply, so bill nothing and flag it (~est) rather than invent one.
-  // (<synthetic> is filtered out upstream in parse.ts and never reaches here.)
-  if (!key) return { ...ZERO, estimated: true };
-  const isFast = key.endsWith(FAST_SUFFIX);
-  const plain = isFast ? key.slice(0, -FAST_SUFFIX.length) : key;
-  // Fast mode is an Opus-only premium: no fast tier means standard rate, not a
-  // doubled one.
-  const base =
-    (isFast ? lookup(FAST_PRICES, plain, false) : null) ?? lookup(PRICES, plain) ?? { ...ZERO, estimated: true };
-  const ov = overrides[key];
-  return ov ? { ...base, ...ov } : base;
+  when?: Date,
+  prompt = 0,
+): ModelPrice | null {
+  const key = priceKey(model, fast, prompt);
+  const [plain, mode] = key.split(":") as [string, string?];
+  const premium = mode === "fast" ? FAST_PRICES : mode === "long" ? LONG_PRICES : null;
+  const past = PAST_PRICES.find((p) => p.model === key && when && when.getTime() < Date.parse(p.before));
+  // No premium tier means standard rate, not a doubled one.
+  const base = (premium && lookup(premium, plain, false)) ?? past?.price ?? lookup(PRICES, plain);
+  const ov = overrides[key || model];
+  return ov ? { ...(base ?? ZERO), ...ov } : base;
 }
 
 export interface UsageBuckets {

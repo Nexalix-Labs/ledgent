@@ -48,8 +48,9 @@ export function deriveInsights(r: Report): Insights {
   // Cost-per-1k-turns spread between the priciest and cheapest billed model.
   let modelSpread: ModelSpread | undefined;
   const perK = r.byModel
-    .filter((m) => m.turns > 0 && m.cost > 0)
-    .map((m) => ({ model: m.model, v: (m.cost / m.turns) * 1000 }));
+    .filter((m) => m.turns > 0)
+    .map((m) => ({ model: m.model, v: ((m.cost ?? 0) / m.turns) * 1000 }))
+    .filter((m) => m.v > 0);
   if (perK.length >= 2) {
     const hi = perK.reduce((a, b) => (b.v > a.v ? b : a));
     const lo = perK.reduce((a, b) => (b.v < a.v ? b : a));
@@ -72,7 +73,7 @@ export function deriveInsights(r: Report): Insights {
   // counterfactual and is labelled as such — never presented as a bill.
   const annualEquiv = (r.totalCost / r.windowDays) * 365;
   const fableRow = r.byModel.find((m) => m.model === "fable");
-  const fableMonthly = fableRow ? (fableRow.cost / r.windowDays) * 30 : 0;
+  const fableMonthly = ((fableRow?.cost ?? 0) / r.windowDays) * 30;
 
   const forecast: Callout =
     fableMonthly > 0

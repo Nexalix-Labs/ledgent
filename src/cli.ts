@@ -5,7 +5,7 @@ import { buildReport } from "./aggregate.js";
 import { renderReport, renderBrief } from "./render.js";
 import { autoEnabled, noticeIfUpdated, runBackgroundUpdate, setAutoUpdate, spawnBackgroundUpdate, updateCommand } from "./update.js";
 import { VERSION } from "./version.js";
-import type { ModelPrice } from "./pricing.js";
+import { priceFor, type ModelPrice } from "./pricing.js";
 
 interface Args {
   cmd: string;
@@ -106,11 +106,13 @@ Options
   --project <str>   only sessions whose path contains <str>   (-p)
   --top <n>         projects to list in the full report (default 5)
   --prices <file>   JSON price overrides, keyed as in the rates footer
-                    (opus-5, sonnet-4.6, opus-5:fast, ...)
+                    (opus-5.6, haiku-5.5:long, opus-5:fast, glm-5.3, ...)
   --root <dir>      session log root (default ${defaultRoot()})
   --json            machine-readable output
   --version         print version                              (-v)
   --help            this text                                 (-h)`;
+
+const RATE_FIELDS = ["input", "output", "cacheRead", "cacheWrite5m", "cacheWrite1h"];
 
 async function loadOverrides(file?: string): Promise<Record<string, Partial<ModelPrice>>> {
   if (!file) return {};
@@ -143,7 +145,14 @@ async function loadOverrides(file?: string): Promise<Record<string, Partial<Mode
       }
       rates[field] = v;
     }
-    if (ok) out[key] = rates as Partial<ModelPrice>;
+    if (!ok) continue;
+    // Nothing built in to fill the gaps from, and a missing rate would bill as $0.
+    const missing = priceFor(key) ? [] : RATE_FIELDS.filter((f) => !(f in rates));
+    if (missing.length) {
+      process.stderr.write(`--prices ${file}: "${key}" has no built-in rate, so it also needs ${missing.join(", ")} (skipped)\n`);
+      continue;
+    }
+    out[key] = rates as Partial<ModelPrice>;
   }
   return out;
 }
