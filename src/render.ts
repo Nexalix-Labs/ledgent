@@ -10,6 +10,7 @@ import type { Insights } from "./insights.js";
 import { deriveInsights } from "./insights.js";
 import { renderCallout } from "./callout.js";
 import { PAST_PRICES, RATES_AS_OF } from "./pricing.js";
+import type { Slice, Snapshot } from "./snapshot.js";
 import {
   accent,
   bar,
@@ -56,13 +57,13 @@ function headerStat(rep: Report): string[] {
     fg(rep.sessions.toLocaleString("en-US")) + " " + muted("sessions") + dot +
     fg(rep.turns.toLocaleString("en-US")) + " " + muted("turns") + dot +
     fg(String(rep.projects)) + " " + muted("projects");
-  return [IND + muted(`LAST ${rep.windowDays} DAYS`), line, ...unpricedNote(rep)];
+  return [IND + muted(`LAST ${rep.windowDays} DAYS`), line, ...unpricedNote(rep.unpricedTokens)];
 }
 
 /** The total leaves these tokens out, so the reader has to see how many there are. */
-function unpricedNote(rep: Report): string[] {
-  if (!rep.unpricedTokens) return [];
-  return [IND + danger(`+ ${tokens(rep.unpricedTokens)} tokens`) + muted(" on models with no known price, not in dollars")];
+function unpricedNote(n: number): string[] {
+  if (!n) return [];
+  return [IND + danger(`+ ${tokens(n)} tokens`) + muted(" on models with no known price, not in dollars")];
 }
 
 function heroLine(ins: Insights): string {
@@ -344,7 +345,7 @@ export function renderBrief(rep: Report, redact = false): string {
   const label = (s: string) => l(muted(s), 13);
   const rows = [
     label("last " + rep.windowDays + " days") + accent(bold(money(rep.totalCost))) + " " + subtle("total"),
-    ...unpricedNote(rep).map((s) => s.slice(IND.length)),
+    ...unpricedNote(rep.unpricedTokens).map((s) => s.slice(IND.length)),
     label("insight") + accent(bold(`${ins.hero.upkeepPct.toFixed(0)}%`)) + " " + fg("context upkeep,") + " " + muted("not intelligence"),
     topModel
       ? label("top model") + fg(topModel.model) + " " + (topModel.cost === null ? muted("unknown") : fg(money(topModel.cost)) + " " + subtle(`(${((topModel.cost / rep.totalCost) * 100).toFixed(0)}%)`))
@@ -357,4 +358,48 @@ export function renderBrief(rep: Report, redact = false): string {
       : label("forecast") + danger(`~${money(ins.forecastAnnual)}/yr`) + " " + subtle("API-equiv"),
   ].filter(Boolean);
   return "\n" + wordmark()[0] + "\n\n" + rows.map((x) => IND + x).join("\n") + "\n";
+}
+
+const costCell = (s: Slice) => (s.cost === null ? muted("unknown") : fg(money(s.cost)));
+
+/** What `ledgent snapshot` recorded: the month at a glance. */
+export function renderSnapshot(s: Snapshot): string {
+  const label = (t: string) => l(muted(t), 14);
+  const model = s.models[0]!;
+  const project = s.projects[0]!;
+  const rows = [
+    label("tokens") + accent(bold(tokens(s.tokens.total))),
+    label("cost") + costCell(s) + " " + subtle("API-equiv"),
+    ...unpricedNote(s.unpricedTokens).map((t) => t.slice(IND.length)),
+    label("responses") + fg(s.responses.toLocaleString("en-US")) + " " + muted(`in ${s.sessions.toLocaleString("en-US")} sessions`),
+    label("top model") + fg(model.model) + " " + muted(tokens(model.tokens.total)) + " " + costCell(model),
+    label("top project") + fg(shortProject(project.project)) + " " + muted(tokens(project.tokens.total)) + " " + costCell(project),
+    label("heaviest day") + fg(s.heaviestDay.day) + " " + muted(tokens(s.heaviestDay.tokens.total)) + " " + costCell(s.heaviestDay),
+  ];
+  const title = head(`SNAPSHOT ${s.month}`, `${s.firstDay} to ${s.lastDay}`);
+  return "\n" + [title, ...rows.map((x) => IND + x)].join("\n") + "\n";
+}
+
+/** Every recorded month, one line each. */
+export function renderHistory(all: Snapshot[]): string {
+  const row = (month: string, tok: string, cost: string, responses: string, model: string) =>
+    IND + l(month, 9) + r(tok, 9) + "  " + r(cost, 10) + "  " + r(responses, 11) + "   " + model;
+  const rows = all.map((s) =>
+    row(
+      fg(s.month),
+      fg(tokens(s.tokens.total)),
+      costCell(s) + (s.cost !== null && s.unpricedTokens ? danger("+") : " "),
+      muted(s.responses.toLocaleString("en-US")),
+      fg(s.models[0]!.model),
+    ),
+  );
+  const out = [
+    head("HISTORY", "recorded months"),
+    row(subtle("month"), subtle("tokens"), subtle("cost") + " ", subtle("responses"), subtle("top model")),
+    ...rows,
+  ];
+  if (all.some((s) => s.cost !== null && s.unpricedTokens)) {
+    out.push(IND + danger("+") + subtle(" = plus tokens on models with no known price, not in dollars"));
+  }
+  return "\n" + out.join("\n") + "\n";
 }

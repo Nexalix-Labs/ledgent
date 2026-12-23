@@ -88,9 +88,10 @@ export function serialize(r: UsageRecord): SerRecord {
   };
 }
 
-export function deserialize(s: SerRecord): UsageRecord {
+export function deserialize(s: SerRecord, root: string): UsageRecord {
   return {
     id: s.u,
+    root,
     sessionId: s.s,
     project: s.p,
     model: s.m,

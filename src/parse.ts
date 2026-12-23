@@ -1,4 +1,4 @@
-import { createReadStream } from "node:fs";
+import { createReadStream, existsSync } from "node:fs";
 import type { Dirent } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
 import { createInterface } from "node:readline";
@@ -12,6 +12,7 @@ export type Origin = "main" | "subagent" | "workflow";
 
 export interface UsageRecord extends UsageBuckets {
   id: string; // the API response this usage belongs to: the dedup key
+  root: string; // the log directory it was read from
   sessionId: string;
   project: string; // human path (cwd) when available, else encoded dir name
   model: string;
@@ -42,6 +43,18 @@ function originOf(file: string): Origin {
 export function defaultRoot(): string {
   const cfg = process.env.CLAUDE_CONFIG_DIR;
   return cfg ? join(cfg, "projects") : join(homedir(), ".claude", "projects");
+}
+
+/**
+ * Every place Claude Code keeps logs on this machine: the default root plus the
+ * sibling profiles (~/.claude-work and the like) people run through
+ * CLAUDE_CONFIG_DIR.
+ */
+export async function allRoots(): Promise<string[]> {
+  const home = homedir();
+  const names = (await readdir(home)).filter((n) => n === ".claude" || n.startsWith(".claude-")).sort();
+  const roots = [defaultRoot(), ...names.map((n) => join(home, n, "projects"))];
+  return [...new Set(roots)].filter((r) => existsSync(r));
 }
 
 /** Every *.jsonl under root (recursive), skipping files untouched since `since`. */
@@ -78,7 +91,7 @@ function num(v: unknown): number {
 }
 
 /** Pull a UsageRecord out of one assistant event, or null if not billable. */
-function toRecord(o: any, origin: Origin): UsageRecord | null {
+function toRecord(o: any, root: string, origin: Origin): UsageRecord | null {
   if (o?.type !== "assistant") return null;
   const msg = o.message;
   const usage = msg?.usage;
@@ -98,6 +111,7 @@ function toRecord(o: any, origin: Origin): UsageRecord | null {
     // One response is logged as several lines, one per content block, each with
     // its own uuid and the same usage. Only message.id says they are one bill.
     id: msg.id ?? o.requestId ?? o.uuid ?? "",
+    root,
     sessionId: o.sessionId ?? "unknown",
     project: typeof o.cwd === "string" && o.cwd ? o.cwd : "unknown",
     model,
@@ -132,7 +146,7 @@ function keepFinal(into: Map<string, UsageRecord>, rec: UsageRecord): void {
 }
 
 /** Parse one JSONL file into its billable records (no window/project filtering). */
-async function parseFile(file: string): Promise<{ records: UsageRecord[]; lines: number; errors: number }> {
+async function parseFile(file: string, root: string): Promise<{ records: UsageRecord[]; lines: number; errors: number }> {
   const byId = new Map<string, UsageRecord>();
   const origin = originOf(file);
   let lines = 0;
@@ -151,7 +165,7 @@ async function parseFile(file: string): Promise<{ records: UsageRecord[]; lines:
       errors++;
       continue;
     }
-    const rec = toRecord(o, origin);
+    const rec = toRecord(o, root, origin);
     if (rec) keepFinal(byId, rec);
   }
   return { records: [...byId.values()], lines, errors };
@@ -160,15 +174,19 @@ async function parseFile(file: string): Promise<{ records: UsageRecord[]; lines:
 /**
  * Scan session logs and return billable usage records, using an incremental
  * per-file cache (keyed by path, validated by mtime+size) so repeat runs are
- * fast. `since` bounds by timestamp (and skips whole files by mtime up front).
+ * fast. `since` (inclusive) and `until` (exclusive) bound by timestamp; `since`
+ * also skips whole files by mtime up front.
  */
 export async function collect(opts: {
-  root?: string;
+  roots: string[];
   since?: Date;
+  until?: Date;
   projectFilter?: string;
 }): Promise<ParseResult> {
-  const root = opts.root ?? defaultRoot();
-  const files = await listSessionFiles(root, opts.since);
+  const files: Array<{ file: string; root: string }> = [];
+  for (const root of opts.roots) {
+    for (const file of await listSessionFiles(root, opts.since)) files.push({ file, root });
+  }
   const cache = loadCache();
   const nextFiles: Record<string, FileEntry> = { ...cache.files };
   let dirty = false;
@@ -178,7 +196,7 @@ export async function collect(opts: {
   let linesRead = 0;
   let parseErrors = 0;
 
-  for (const file of files) {
+  for (const { file, root } of files) {
     let st;
     try {
       st = await stat(file);
@@ -188,9 +206,9 @@ export async function collect(opts: {
     const hit = cache.files[file];
     let fileRecs: UsageRecord[];
     if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) {
-      fileRecs = hit.records.map(deserialize);
+      fileRecs = hit.records.map((r) => deserialize(r, root));
     } else {
-      const parsed = await parseFile(file);
+      const parsed = await parseFile(file, root);
       fileRecs = parsed.records;
       linesRead += parsed.lines;
       parseErrors += parsed.errors;
@@ -203,6 +221,7 @@ export async function collect(opts: {
   const records = [...byId.values()].filter(
     (rec) =>
       (!opts.since || rec.ts.getTime() >= opts.since.getTime()) &&
+      (!opts.until || rec.ts.getTime() < opts.until.getTime()) &&
       (!opts.projectFilter || rec.project.toLowerCase().includes(opts.projectFilter.toLowerCase())),
   );
 

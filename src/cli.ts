@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 import { readFile } from "node:fs/promises";
-import { collect, defaultRoot } from "./parse.js";
+import { allRoots, collect, defaultRoot } from "./parse.js";
 import { buildReport } from "./aggregate.js";
-import { renderReport, renderBrief } from "./render.js";
+import { renderReport, renderBrief, renderHistory, renderSnapshot } from "./render.js";
+import { buildSnapshot, currentMonth, listSnapshots, monthRange, readSnapshot, snapshotFile, writeSnapshot } from "./snapshot.js";
 import { autoEnabled, noticeIfUpdated, runBackgroundUpdate, setAutoUpdate, spawnBackgroundUpdate, updateCommand } from "./update.js";
 import { VERSION } from "./version.js";
 import { priceFor, type ModelPrice } from "./pricing.js";
@@ -14,7 +15,8 @@ interface Args {
   json: boolean;
   brief: boolean;
   prices?: string;
-  root?: string;
+  roots: string[];
+  month?: string;
   top: number;
   help: boolean;
   version: boolean;
@@ -25,7 +27,7 @@ interface Args {
 }
 
 function parseArgs(argv: string[]): Args {
-  const a: Args = { cmd: "report", days: 30, json: false, brief: false, top: 5, help: false, version: false, noUpdateCheck: false, yes: false, redact: false };
+  const a: Args = { cmd: "report", days: 30, json: false, brief: false, roots: [], top: 5, help: false, version: false, noUpdateCheck: false, yes: false, redact: false };
   const rest = [...argv];
   if (rest[0] && !rest[0].startsWith("-")) a.cmd = rest.shift() as string;
   for (let i = 0; i < rest.length; i++) {
@@ -68,7 +70,10 @@ function parseArgs(argv: string[]): Args {
         a.prices = rest[++i];
         break;
       case "--root":
-        a.root = rest[++i];
+        if (rest[++i]) a.roots.push(rest[i]!);
+        break;
+      case "--month":
+        a.month = rest[++i] ?? "";
         break;
       case "--top":
         a.top = Number(rest[++i]);
@@ -91,6 +96,9 @@ Zero API calls, zero network.
 
 Usage
   ledgent report [options]
+  ledgent snapshot           record a month in ~/.ledgent/snapshots before
+                             Claude Code deletes its logs (default: this month)
+  ledgent history            the recorded months, one line each
   ledgent update             check GitHub & install the latest (asks first)
   ledgent update --auto on   opt in to background auto-update (default: off)
 
@@ -107,7 +115,9 @@ Options
   --top <n>         projects to list in the full report (default 5)
   --prices <file>   JSON price overrides, keyed as in the rates footer
                     (opus-5.6, haiku-5.5:long, opus-5:fast, glm-5.3, ...)
-  --root <dir>      session log root (default ${defaultRoot()})
+  --root <dir>      session log root, repeatable (default ${defaultRoot()};
+                    snapshot: every ~/.claude*/projects)
+  --month <YYYY-MM> month to snapshot, in local time
   --json            machine-readable output
   --version         print version                              (-v)
   --help            this text                                 (-h)`;
@@ -157,6 +167,40 @@ async function loadOverrides(file?: string): Promise<Record<string, Partial<Mode
   return out;
 }
 
+/** Record one month. Exit 0 whenever the month is on file, written now or before. */
+async function snapshotCommand(a: Args): Promise<void> {
+  const month = a.month ?? currentMonth();
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
+    process.stderr.write("error: --month requires YYYY-MM\n");
+    process.exitCode = 2;
+    return;
+  }
+  const overrides = await loadOverrides(a.prices);
+  const roots = a.roots.length ? a.roots : await allRoots();
+  const { records } = await collect({ roots, ...monthRange(month) });
+  const old = readSnapshot(month);
+  const file = snapshotFile(month);
+  if (!records.length && !old) {
+    process.stderr.write(`  no billable usage in ${month} under\n    ${roots.join("\n    ")}\n  nothing recorded\n`);
+    return;
+  }
+
+  const fresh = records.length ? buildSnapshot(month, records, roots, overrides) : null;
+  const inLogs = fresh?.tokens.total ?? 0;
+  const keep = old !== null && old.tokens.total > inLogs;
+  if (!keep) writeSnapshot(fresh!);
+  const now = keep ? old : fresh!;
+
+  // stdout carries what the file holds; what happened to it goes to stderr.
+  process.stdout.write(a.json ? JSON.stringify(now, null, 2) + "\n" : renderSnapshot(now));
+  process.stderr.write(
+    keep
+      ? `  kept ${file}: it holds ${old.tokens.total.toLocaleString("en-US")} tokens, the logs read now\n` +
+          `  only ${inLogs.toLocaleString("en-US")}. Logs were deleted or fewer roots were read, so the record stays as it was.\n`
+      : `  saved ${file}\n`,
+  );
+}
+
 async function main() {
   const a = parseArgs(process.argv.slice(2));
   // Hidden subcommand: the detached background updater (spawned by a prior run).
@@ -185,6 +229,27 @@ async function main() {
     );
     return;
   }
+  if (a.cmd === "snapshot") {
+    await snapshotCommand(a);
+    return;
+  }
+  if (a.cmd === "history") {
+    const all = listSnapshots();
+    if (a.json) {
+      const rows = all.map((s) => ({
+        month: s.month,
+        tokens: s.tokens.total,
+        cost: s.cost,
+        unpricedTokens: s.unpricedTokens,
+        responses: s.responses,
+        topModel: s.models[0]!.model,
+      }));
+      process.stdout.write(JSON.stringify(rows, null, 2) + "\n");
+    } else {
+      process.stdout.write(all.length ? renderHistory(all) : "\n  No months recorded yet. Start with: ledgent snapshot\n\n");
+    }
+    return;
+  }
   if (a.cmd !== "report") {
     process.stderr.write(`unknown command: ${a.cmd}\n\n${HELP}\n`);
     process.exitCode = 2;
@@ -202,8 +267,9 @@ async function main() {
   const overrides = await loadOverrides(a.prices);
 
   const t0 = Date.now();
+  const roots = a.roots.length ? a.roots : [defaultRoot()];
   const { records, filesScanned, parseErrors } = await collect({
-    root: a.root,
+    roots,
     since,
     projectFilter: a.project,
   });
@@ -216,7 +282,7 @@ async function main() {
   }
 
   if (records.length === 0) {
-    const root = a.root ?? defaultRoot();
+    const root = roots.join("\n    ");
     if (filesScanned === 0) {
       process.stdout.write(
         `\n  No Claude Code sessions found at\n    ${root}\n` +

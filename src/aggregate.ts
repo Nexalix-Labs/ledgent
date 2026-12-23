@@ -83,6 +83,20 @@ function add(b: Bucketed, r: UsageRecord, cost: number, priced: boolean): void {
   b.cacheWrite += r.cacheWrite5m + r.cacheWrite1h;
 }
 
+/** Everything the model had to read for this turn, cached or not. */
+function promptTokens(r: UsageRecord): number {
+  return r.input + r.cacheRead + r.cacheWrite5m + r.cacheWrite1h;
+}
+
+/**
+ * The model row a turn belongs to. Fast turns and long prompts group separately
+ * (the key carries ":fast" or ":long"): folding them in would print one rate for
+ * a row billed at two.
+ */
+export function modelKey(r: UsageRecord): string {
+  return priceKey(r.model, r.fast, promptTokens(r)) || r.model;
+}
+
 const BUCKET_LABEL: Record<BucketKey, string> = {
   cacheRead: "cache read",
   cacheWrite1h: "cache write 1h",
@@ -114,10 +128,9 @@ export function buildReport(
   let to = -Infinity;
 
   for (const r of records) {
-    const prompt = r.input + r.cacheRead + r.cacheWrite5m + r.cacheWrite1h;
-    const price = priceFor(r.model, overrides, r.fast, r.ts, prompt);
+    const price = priceFor(r.model, overrides, r.fast, r.ts, promptTokens(r));
     if (price?.estimated) usedEstimatedPrice = true;
-    if (!price) unpricedTokens += prompt + r.output;
+    if (!price) unpricedTokens += promptTokens(r) + r.output;
     const parts = costParts(r, price ?? ZERO);
     const cost = parts.input + parts.output + parts.cacheRead + parts.cacheWrite5m + parts.cacheWrite1h;
     totalCost += cost;
@@ -141,9 +154,7 @@ export function buildReport(
       if (t > to) to = t;
     }
 
-    // Fast turns and long prompts group separately (the key carries ":fast" or
-    // ":long"): folding them in would print one rate for a row billed at two.
-    const mk = priceKey(r.model, r.fast, prompt) || r.model;
+    const mk = modelKey(r);
     let mb = byModel.get(mk);
     if (!mb) byModel.set(mk, (mb = empty()));
     add(mb, r, cost, price !== null);

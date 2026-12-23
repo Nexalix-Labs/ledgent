@@ -67,7 +67,7 @@ test("a response written as several lines counts once, with its final output", a
   });
   // The second pass reads the parse cache, which must agree with the parser.
   for (const pass of ["parsed", "cached"]) {
-    const { records } = await collect({ root });
+    const { records } = await collect({ roots: [root] });
     assert.deepEqual(records.map((r) => r.output).sort((a, b) => a - b), [7, 500], pass);
     assert.equal(records.reduce((s, r) => s + r.cacheRead, 0), 2000, pass);
   }
@@ -79,7 +79,7 @@ test("a response copied into another transcript counts once", async () => {
     "p/s2.jsonl": [line("msg_a", 20, { sessionId: "s2" }), line("msg_c", 3, { sessionId: "s2" })],
     "p/s1/subagents/agent-1.jsonl": [line("msg_a", 500)],
   });
-  const { records } = await collect({ root });
+  const { records } = await collect({ roots: [root] });
   assert.deepEqual(records.map((r) => r.output).sort((a, b) => a - b), [3, 500]);
 });
 
@@ -92,13 +92,13 @@ test("without message.id the key is requestId, then the line's own uuid", async 
       line(undefined, 11),
     ],
   });
-  const { records } = await collect({ root });
+  const { records } = await collect({ roots: [root] });
   assert.deepEqual(records.map((r) => r.output).sort((a, b) => a - b), [9, 11, 11]);
 });
 
 /** Price a set of log lines the way `ledgent report` does. */
 async function reportOf(name: string, lines: unknown[]) {
-  const { records } = await collect({ root: logs(name, { "p/s1.jsonl": lines }) });
+  const { records } = await collect({ roots: [logs(name, { "p/s1.jsonl": lines })] });
   return buildReport(records);
 }
 
