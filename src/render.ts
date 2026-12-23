@@ -353,9 +353,7 @@ export function renderBrief(rep: Report, redact = false): string {
     top
       ? label("top project") + fg(redact ? aliasOf(rep, top.project) : shortProject(top.project)) + " " + fg(money(top.cost)) + " " + subtle(`(${top.pct.toFixed(0)}%)`) + (ins.concentration ? " " + danger("▲") : "")
       : "",
-    ins.forecastFable > 0
-      ? label("forecast") + danger(`~${money(ins.forecastFable)}/mo`) + " " + subtle("Fable credits")
-      : label("forecast") + danger(`~${money(ins.forecastAnnual)}/yr`) + " " + subtle("API-equiv"),
+    label("forecast") + danger(`~${money(ins.forecastAnnual)}/yr`) + " " + subtle("API-equiv"),
   ].filter(Boolean);
   return "\n" + wordmark()[0] + "\n\n" + rows.map((x) => IND + x).join("\n") + "\n";
 }
