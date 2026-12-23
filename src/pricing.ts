@@ -106,11 +106,17 @@ export const PAST_PRICES: Array<{ model: string; before: string; price: ModelPri
   { model: "sonnet-5.5", before: "2026-10-07", price: tier(2, 10) },
 ];
 
+/** US-only inference (`usage.inference_geo === "us"`) costs 1.1x on every token. */
+export const US_ONLY = 1.1;
+
+/** $10 per 1,000 web searches, on top of the tokens they bring in. */
+const WEB_SEARCH = 10 / 1000;
+
 /** When the built-in rates were last sourced. Prices are data with a date, not
  *  eternal constants — they have already changed more than once. Shown in output. */
 export const RATES_AS_OF = "2026-12-23";
 
-export const ZERO: ModelPrice = tier(0, 0);
+const ZERO: ModelPrice = tier(0, 0);
 const FAST_SUFFIX = ":fast";
 const LONG_SUFFIX = ":long";
 const FAMILIES = ["opus", "sonnet", "haiku", "fable", "mythos"];
@@ -231,30 +237,38 @@ export interface UsageBuckets {
   cacheRead: number;
   cacheWrite5m: number;
   cacheWrite1h: number;
+  webSearches: number;
+  usOnly: boolean;
 }
 
-/** The five priced components for one record — the single source of the cost formula. */
+/** The priced components of one record: five kinds of tokens and web searches. */
 export interface CostParts {
   input: number;
   output: number;
   cacheRead: number;
   cacheWrite5m: number;
   cacheWrite1h: number;
+  webSearch: number;
 }
+
+/** What a record on a model with no known price adds to the total. */
+export const NO_COST: CostParts = { input: 0, output: 0, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0, webSearch: 0 };
 
 /** Per-bucket USD for one usage record. Summing these IS the record's total cost. */
 export function costParts(u: UsageBuckets, p: ModelPrice): CostParts {
+  const perToken = (u.usOnly ? US_ONLY : 1) / 1_000_000;
   return {
-    input: (u.input * p.input) / 1_000_000,
-    output: (u.output * p.output) / 1_000_000,
-    cacheRead: (u.cacheRead * p.cacheRead) / 1_000_000,
-    cacheWrite5m: (u.cacheWrite5m * p.cacheWrite5m) / 1_000_000,
-    cacheWrite1h: (u.cacheWrite1h * p.cacheWrite1h) / 1_000_000,
+    input: u.input * p.input * perToken,
+    output: u.output * p.output * perToken,
+    cacheRead: u.cacheRead * p.cacheRead * perToken,
+    cacheWrite5m: u.cacheWrite5m * p.cacheWrite5m * perToken,
+    cacheWrite1h: u.cacheWrite1h * p.cacheWrite1h * perToken,
+    webSearch: u.webSearches * WEB_SEARCH,
   };
 }
 
 /** Cost in USD for one usage record under a given price. */
 export function costOf(u: UsageBuckets, p: ModelPrice): number {
   const c = costParts(u, p);
-  return c.input + c.output + c.cacheRead + c.cacheWrite5m + c.cacheWrite1h;
+  return c.input + c.output + c.cacheRead + c.cacheWrite5m + c.cacheWrite1h + c.webSearch;
 }

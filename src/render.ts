@@ -9,7 +9,7 @@ import type { Bucketed, Report } from "./aggregate.js";
 import type { Insights } from "./insights.js";
 import { deriveInsights } from "./insights.js";
 import { renderCallout } from "./callout.js";
-import { PAST_PRICES, RATES_AS_OF } from "./pricing.js";
+import { PAST_PRICES, RATES_AS_OF, US_ONLY } from "./pricing.js";
 import type { Slice, Snapshot } from "./snapshot.js";
 import {
   accent,
@@ -93,7 +93,7 @@ function burn(rep: Report): string[] {
   // (~12/16), matching the design — proportional-to-total would leave even the
   // top bucket under half and the small ones invisible.
   const maxCost = Math.max(1, ...rep.buckets.map((b) => b.cost));
-  const rows = rep.buckets.map((b) => {
+  const rows = rep.buckets.filter((b) => b.key !== "webSearch" || b.cost > 0).map((b) => {
     const frac = (b.cost / maxCost) * 0.75;
     return (
       IND +
@@ -298,10 +298,12 @@ function ratesLines(rep: Report): string[] {
     ({ model, before, price: p }) => `${model} before ${before}: ${usd(p.input)}/${usd(p.output)}/${usd(p.cacheRead)}`,
   );
   const long = Object.keys(rep.rates).some((k) => k.endsWith(":long"));
+  const us = rep.usOnlyTurns;
   return [
     IND + subtle(`rates as of ${RATES_AS_OF}, USD per 1M tokens: input/output/cache read`),
     ...[...rows, ...past].map((r) => IND + subtle(r)),
     IND + subtle("cache write 5m ×1.25 of input · 1h ×2" + (long ? " · :long = prompt over 100k tokens" : "")),
+    ...(us ? [IND + subtle(`US-only inference ×${US_ONLY} on ${us.toLocaleString("en-US")} turn${us === 1 ? "" : "s"}`)] : []),
   ];
 }
 

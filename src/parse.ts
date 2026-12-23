@@ -125,6 +125,8 @@ function toRecord(o: any, root: string, origin: Origin): UsageRecord | null {
     cacheRead: num(usage.cache_read_input_tokens),
     cacheWrite5m: w5,
     cacheWrite1h: w1,
+    webSearches: num(usage.server_tool_use?.web_search_requests),
+    usOnly: usage.inference_geo === "us",
   };
 }
 

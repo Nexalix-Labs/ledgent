@@ -1,5 +1,5 @@
 import type { UsageRecord } from "./parse.js";
-import { costParts, priceFor, priceKey, ZERO, type ModelPrice } from "./pricing.js";
+import { costParts, NO_COST, priceFor, priceKey, type ModelPrice } from "./pricing.js";
 
 export interface Bucketed {
   cost: number;
@@ -20,12 +20,12 @@ export interface SessionRow extends Bucketed {
 }
 
 /** One priced component of the total — THE BURN row. */
-export type BucketKey = "cacheRead" | "cacheWrite1h" | "output" | "cacheWrite5m" | "input";
+export type BucketKey = "cacheRead" | "cacheWrite1h" | "output" | "cacheWrite5m" | "input" | "webSearch";
 export interface BucketSlice {
   key: BucketKey;
   label: string;
   cost: number;
-  tokens: number;
+  tokens: number; // 0 for web searches, which are billed per search
   pct: number; // share of total cost
 }
 
@@ -48,7 +48,10 @@ export interface Report {
   totalOutput: number;
   totalCacheRead: number;
   totalCacheWrite: number;
-  /** Cost split across the five priced buckets, sorted by cost desc. Sums to totalCost. */
+  webSearches: number;
+  /** Turns billed at the US-only rate. */
+  usOnlyTurns: number;
+  /** Cost split across the priced buckets, sorted by cost desc. Sums to totalCost. */
   buckets: BucketSlice[];
   /** Tokens on models with no known price. Counted above, absent from every dollar figure. */
   unpricedTokens: number;
@@ -103,6 +106,7 @@ const BUCKET_LABEL: Record<BucketKey, string> = {
   output: "output",
   cacheWrite5m: "cache write 5m",
   input: "fresh input",
+  webSearch: "web search",
 };
 
 export function buildReport(
@@ -117,13 +121,15 @@ export function buildReport(
   const sessionModelTokens = new Map<string, Map<string, number>>();
   const sessionProjectTurns = new Map<string, Map<string, number>>();
   // Per-bucket dollars and tokens — accumulated from the single cost formula.
-  const bCost: Record<BucketKey, number> = { cacheRead: 0, cacheWrite1h: 0, output: 0, cacheWrite5m: 0, input: 0 };
-  const bTok: Record<BucketKey, number> = { cacheRead: 0, cacheWrite1h: 0, output: 0, cacheWrite5m: 0, input: 0 };
+  const bCost: Record<BucketKey, number> = { cacheRead: 0, cacheWrite1h: 0, output: 0, cacheWrite5m: 0, input: 0, webSearch: 0 };
+  const bTok: Record<BucketKey, number> = { cacheRead: 0, cacheWrite1h: 0, output: 0, cacheWrite5m: 0, input: 0, webSearch: 0 };
   let totalCost = 0;
   let mainCost = 0;
   let subagentCost = 0;
   let usedEstimatedPrice = false;
   let unpricedTokens = 0;
+  let webSearches = 0;
+  let usOnlyTurns = 0;
   let from = Infinity;
   let to = -Infinity;
 
@@ -131,8 +137,11 @@ export function buildReport(
     const price = priceFor(r.model, overrides, r.fast, r.ts, promptTokens(r));
     if (price?.estimated) usedEstimatedPrice = true;
     if (!price) unpricedTokens += promptTokens(r) + r.output;
-    const parts = costParts(r, price ?? ZERO);
-    const cost = parts.input + parts.output + parts.cacheRead + parts.cacheWrite5m + parts.cacheWrite1h;
+    const parts = price ? costParts(r, price) : NO_COST;
+    const cost =
+      parts.input + parts.output + parts.cacheRead + parts.cacheWrite5m + parts.cacheWrite1h + parts.webSearch;
+    webSearches += r.webSearches;
+    if (r.usOnly) usOnlyTurns += 1;
     totalCost += cost;
     if (r.isSidechain) subagentCost += cost;
     else mainCost += cost;
@@ -142,6 +151,7 @@ export function buildReport(
     bCost.cacheRead += parts.cacheRead;
     bCost.cacheWrite5m += parts.cacheWrite5m;
     bCost.cacheWrite1h += parts.cacheWrite1h;
+    bCost.webSearch += parts.webSearch;
     bTok.input += r.input;
     bTok.output += r.output;
     bTok.cacheRead += r.cacheRead;
@@ -266,7 +276,7 @@ export function buildReport(
     }))
     .sort((a, b) => b.cost - a.cost);
 
-  // Mandatory reconciliation (Principle II): the five buckets MUST sum to the
+  // Mandatory reconciliation (Principle II): the buckets MUST sum to the
   // total, or a mispricing would ship silently — the exact class of bug that
   // once inflated the headline 3×. Tolerance absorbs float non-associativity.
   const bucketSum = buckets.reduce((a, b) => a + b.cost, 0);
@@ -293,6 +303,8 @@ export function buildReport(
     totalOutput: bTok.output,
     totalCacheRead: bTok.cacheRead,
     totalCacheWrite: bTok.cacheWrite5m + bTok.cacheWrite1h,
+    webSearches,
+    usOnlyTurns,
     buckets,
     unpricedTokens,
     contextUpkeepPct,

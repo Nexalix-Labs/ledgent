@@ -28,6 +28,7 @@ export interface Slice {
   };
   responses: number;
   sessions: number;
+  webSearches: number;
   /** USD over the tokens whose price is known; null when none of them is. */
   cost: number | null;
   /** Tokens on models with no known price: in `tokens`, not in `cost`. */
@@ -76,6 +77,7 @@ export function buildSnapshot(
     const rep = buildReport(rs, overrides); // the same formula the report prints
     const tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0, total: 0 };
     for (const b of rep.buckets) {
+      if (b.key === "webSearch") continue; // billed per search, not in tokens
       tokens[b.key] = b.tokens;
       tokens.total += b.tokens;
     }
@@ -83,6 +85,7 @@ export function buildSnapshot(
       tokens,
       responses: rep.turns,
       sessions: rep.sessions,
+      webSearches: rep.webSearches,
       cost: tokens.total > 0 && rep.unpricedTokens === tokens.total ? null : rep.totalCost,
       unpricedTokens: rep.unpricedTokens,
       estimated: rep.usedEstimatedPrice,

@@ -130,6 +130,35 @@ test("Haiku 5.5 is billed by prompt length, cached tokens included", async () =>
   near(cost["haiku-5.5:long"]!, (10 * 0.5 + 100 * 2.5 + 99_891 * 0.05 + 100 * 1) / 1e6);
 });
 
+/** The same line with extra usage fields. */
+function withUsage(l: ReturnType<typeof line>, usage: Record<string, unknown>) {
+  return { ...l, message: { ...l.message, usage: { ...l.message.usage, ...usage } } };
+}
+
+test("US-only inference costs 1.1x on every token", async () => {
+  const [plain, us] = await Promise.all([
+    reportOf("geo-global", [withUsage(line("msg_a", 500), { inference_geo: "global" })]),
+    reportOf("geo-us", [withUsage(line("msg_a", 500), { inference_geo: "us" })]),
+  ]);
+  for (const b of plain.buckets) near(us.buckets.find((x) => x.key === b.key)!.cost, b.cost * 1.1);
+  near(us.totalCost, plain.totalCost * 1.1);
+  assert.match(renderReport(us), /US-only inference ×1\.1 on 1 turn/);
+  assert.doesNotMatch(renderReport(plain), /US-only/);
+});
+
+test("web searches cost $10 per 1,000 on top of the tokens", async () => {
+  const search = { server_tool_use: { web_search_requests: 3, web_fetch_requests: 9 } };
+  const plain = await reportOf("no-search", [line("msg_a", 500)]);
+  const rep = await reportOf("search", [
+    withUsage(line("msg_a", 500), search),
+    withUsage(line("msg_us", 0, {}, "claude-opus-5-5", 0), { ...search, inference_geo: "us", input_tokens: 0, cache_creation_input_tokens: 0, cache_creation: {} }),
+  ]);
+  near(rep.totalCost, plain.totalCost + 0.03 + 0.03); // the US multiplier is on tokens only
+  assert.equal(rep.webSearches, 6);
+  assert.match(renderReport(rep), /web search +\$0\.060/);
+  assert.doesNotMatch(renderReport(plain), /web search/);
+});
+
 test("a turn is billed at the price of its own day", async () => {
   const at = (id: string, timestamp: string) => line(id, 100, { timestamp }, "claude-sonnet-5-5", 1_000_000);
   const before = await reportOf("before", [at("msg_1", "2026-10-06T23:59:59.000Z")]);
