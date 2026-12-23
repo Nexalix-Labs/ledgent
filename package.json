@@ -22,7 +22,7 @@
   "scripts": {
     "dev": "tsx src/cli.ts",
     "build": "tsc",
-    "test": "tsx test/pricing.test.ts",
+    "test": "tsx test/pricing.test.ts && tsx test/usage.test.ts",
     "verify": "npm run build && npm test",
     "prepublishOnly": "npm run build",
     "bundle": "esbuild src/cli.ts --bundle --platform=node --format=esm --target=node18 --outfile=dist/ledgent.mjs",

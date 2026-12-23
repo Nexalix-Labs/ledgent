@@ -15,10 +15,9 @@ import type { Origin, UsageRecord } from "./parse.js";
 
 const CACHE_DIR = join(homedir(), ".ledgent");
 const CACHE_FILE = join(CACHE_DIR, "cache.json");
-// v3 added effort + origin (main/subagent/workflow); earlier entries predate
-// them and would read back as "n/a" effort and "main" origin for everything,
-// hiding all subagent/workflow spend. Bump = full re-parse.
-const CACHE_VERSION = 3;
+// v4 keys records by response instead of by log line; earlier entries hold one
+// record per line and would keep double-counting. Bump = full re-parse.
+const CACHE_VERSION = 4;
 
 /** Compact on-disk record — short keys keep the cache file small. */
 interface SerRecord {
@@ -72,7 +71,7 @@ export function saveCache(files: Record<string, FileEntry>): void {
 
 export function serialize(r: UsageRecord): SerRecord {
   return {
-    u: r.uuid,
+    u: r.id,
     s: r.sessionId,
     p: r.project,
     m: r.model,
@@ -91,7 +90,7 @@ export function serialize(r: UsageRecord): SerRecord {
 
 export function deserialize(s: SerRecord): UsageRecord {
   return {
-    uuid: s.u,
+    id: s.u,
     sessionId: s.s,
     project: s.p,
     model: s.m,

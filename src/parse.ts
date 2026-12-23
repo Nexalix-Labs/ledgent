@@ -11,7 +11,7 @@ import type { UsageBuckets } from "./pricing.js";
 export type Origin = "main" | "subagent" | "workflow";
 
 export interface UsageRecord extends UsageBuckets {
-  uuid: string;
+  id: string; // the API response this usage belongs to: the dedup key
   sessionId: string;
   project: string; // human path (cwd) when available, else encoded dir name
   model: string;
@@ -95,7 +95,9 @@ function toRecord(o: any, origin: Origin): UsageRecord | null {
   const ts = o.timestamp ? new Date(o.timestamp) : new Date(NaN);
 
   return {
-    uuid: o.uuid ?? `${o.requestId ?? ""}:${msg.id ?? ""}`,
+    // One response is logged as several lines, one per content block, each with
+    // its own uuid and the same usage. Only message.id says they are one bill.
+    id: msg.id ?? o.requestId ?? o.uuid ?? "",
     sessionId: o.sessionId ?? "unknown",
     project: typeof o.cwd === "string" && o.cwd ? o.cwd : "unknown",
     model,
@@ -119,9 +121,19 @@ export interface ParseResult {
   parseErrors: number;
 }
 
+/**
+ * Keep one record per response. Copies differ only while a response is still
+ * streaming (the first lines may hold a placeholder), so the largest output is
+ * the final count.
+ */
+function keepFinal(into: Map<string, UsageRecord>, rec: UsageRecord): void {
+  const prev = into.get(rec.id);
+  if (!prev || rec.output > prev.output) into.set(rec.id, rec);
+}
+
 /** Parse one JSONL file into its billable records (no window/project filtering). */
 async function parseFile(file: string): Promise<{ records: UsageRecord[]; lines: number; errors: number }> {
-  const records: UsageRecord[] = [];
+  const byId = new Map<string, UsageRecord>();
   const origin = originOf(file);
   let lines = 0;
   let errors = 0;
@@ -140,9 +152,9 @@ async function parseFile(file: string): Promise<{ records: UsageRecord[]; lines:
       continue;
     }
     const rec = toRecord(o, origin);
-    if (rec) records.push(rec);
+    if (rec) keepFinal(byId, rec);
   }
-  return { records, lines, errors };
+  return { records: [...byId.values()], lines, errors };
 }
 
 /**
@@ -161,8 +173,8 @@ export async function collect(opts: {
   const nextFiles: Record<string, FileEntry> = { ...cache.files };
   let dirty = false;
 
-  const records: UsageRecord[] = [];
-  const seen = new Set<string>();
+  // Responses repeat across files too: a resumed session copies its history.
+  const byId = new Map<string, UsageRecord>();
   let linesRead = 0;
   let parseErrors = 0;
 
@@ -185,16 +197,14 @@ export async function collect(opts: {
       nextFiles[file] = { mtimeMs: st.mtimeMs, size: st.size, records: fileRecs.map(serialize) };
       dirty = true;
     }
-    for (const rec of fileRecs) {
-      if (opts.since && !(rec.ts.getTime() >= opts.since.getTime())) continue;
-      if (opts.projectFilter && !rec.project.toLowerCase().includes(opts.projectFilter.toLowerCase())) {
-        continue;
-      }
-      if (seen.has(rec.uuid)) continue; // dedup resumed/duplicated lines
-      seen.add(rec.uuid);
-      records.push(rec);
-    }
+    for (const rec of fileRecs) keepFinal(byId, rec);
   }
+
+  const records = [...byId.values()].filter(
+    (rec) =>
+      (!opts.since || rec.ts.getTime() >= opts.since.getTime()) &&
+      (!opts.projectFilter || rec.project.toLowerCase().includes(opts.projectFilter.toLowerCase())),
+  );
 
   if (dirty) saveCache(nextFiles);
   return { records, filesScanned: files.length, linesRead, parseErrors };
