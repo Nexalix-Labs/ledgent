@@ -37,6 +37,11 @@ export interface Slice {
   estimated: boolean;
 }
 
+export interface RootSlice extends Slice {
+  root: string;
+  firstLog: string | null; // day of the earliest response in this directory, of any month
+}
+
 export interface Snapshot extends Slice {
   version: 1; // of this file format
   month: string; // YYYY-MM, local time
@@ -45,10 +50,11 @@ export interface Snapshot extends Slice {
   priceOverrides?: Record<string, Partial<ModelPrice>>; // --prices, when it was used
   firstDay: string;
   lastDay: string;
+  partial: boolean; // a directory with tokens this month has no logs from its start
   heaviestDay: { day: string } & Slice;
   models: Array<{ model: string } & Slice>;
   projects: Array<{ project: string } & Slice>;
-  roots: Array<{ root: string } & Slice>; // every root read, even if it had nothing
+  roots: RootSlice[]; // every root read, even if it had nothing
   days: Array<{ day: string; models: Array<{ model: string } & Slice> } & Slice>; // days with usage only
 }
 
@@ -60,6 +66,11 @@ function localDay(d: Date): string {
 
 export function currentMonth(): string {
   return localDay(new Date()).slice(0, 7);
+}
+
+/** Logs that begin after the month did: either new in that month, or its first days are gone. */
+export function startsLate(month: string, r: RootSlice): boolean {
+  return r.tokens.total > 0 && r.firstLog !== null && r.firstLog > `${month}-01`;
 }
 
 /** One month out of everything in the logs (`all`), or null if it has no usage. Months are local time. */
@@ -117,7 +128,13 @@ export function buildSnapshot(
     .sort((a, b) => (a.day < b.day ? -1 : 1));
   const { models: _, ...heaviestDay } = days.reduce((a, b) => (b.tokens.total > a.tokens.total ? b : a));
 
+  const firstLog = new Map<string, Date>();
+  for (const r of all) if (r.ts < (firstLog.get(r.root) ?? Infinity)) firstLog.set(r.root, r.ts);
   const byRoot = group(records, (r) => r.root);
+  const rootSlices = roots.map((root) => {
+    const first = firstLog.get(root);
+    return { root, firstLog: first ? localDay(first) : null, ...slice(byRoot.get(root) ?? []) };
+  });
 
   return {
     version: 1,
@@ -127,13 +144,26 @@ export function buildSnapshot(
     ...(Object.keys(overrides).length ? { priceOverrides: overrides } : {}),
     firstDay: localDay(whole.from),
     lastDay: localDay(whole.to),
+    partial: rootSlices.some((r) => startsLate(month, r)),
     ...slice(records),
     heaviestDay,
     models: byModel(records),
     projects: split(records, (r) => projectOf.get(r.sessionId)!).map(([project, s]) => ({ project, ...s })),
-    roots: roots.map((root) => ({ root, ...slice(byRoot.get(root) ?? []) })),
+    roots: rootSlices,
     days,
   };
+}
+
+/**
+ * The same tokens as on file mean only logs from before the month are gone since.
+ * The month is as complete as it was, so it keeps the earlier first-log dates.
+ */
+export function keepFirstLogs(s: Snapshot, old: Snapshot): void {
+  for (const r of s.roots) {
+    const was = old.roots.find((o) => o.root === r.root)?.firstLog;
+    if (was && (!r.firstLog || was < r.firstLog)) r.firstLog = was;
+  }
+  s.partial = s.roots.some((r) => startsLate(s.month, r));
 }
 
 export function snapshotFile(month: string): string {

@@ -10,7 +10,7 @@ import type { Insights } from "./insights.js";
 import { deriveInsights } from "./insights.js";
 import { renderCallout } from "./callout.js";
 import { PAST_PRICES, RATES_AS_OF, US_ONLY } from "./pricing.js";
-import type { Slice, Snapshot } from "./snapshot.js";
+import { startsLate, type Slice, type Snapshot } from "./snapshot.js";
 import {
   accent,
   bar,
@@ -362,12 +362,19 @@ export function renderBrief(rep: Report, redact = false): string {
 
 const costCell = (s: Slice) => (s.cost === null ? muted("unknown") : fg(money(s.cost)));
 
+/** The fact, not a verdict: a directory whose logs start late may simply be new. */
+function lateLogs(s: Snapshot): string[] {
+  const name = (root: string) => root.replace(/[\\/]projects[\\/]?$/, "").split(/[\\/]/).pop();
+  return s.roots.filter((r) => startsLate(s.month, r)).map((r) => `${name(r.root)} logs from ${r.firstLog}`);
+}
+
 /** What `ledgent snapshot` recorded: the month at a glance. */
 export function renderSnapshot(s: Snapshot): string {
   const label = (t: string) => l(muted(t), 14);
   const model = s.models[0]!;
   const project = s.projects[0]!;
   const rows = [
+    ...lateLogs(s).map((t, i) => label(i ? "" : "incomplete") + danger(t)),
     label("tokens") + accent(bold(tokens(s.tokens.total))),
     label("cost") + costCell(s) + " " + subtle("API-equiv"),
     ...unpricedNote(s.unpricedTokens).map((t) => t.slice(IND.length)),
@@ -386,7 +393,7 @@ export function renderHistory(all: Snapshot[]): string {
     IND + l(month, 9) + r(tok, 9) + "  " + r(cost, 10) + "  " + r(responses, 11) + "   " + model;
   const rows = all.map((s) =>
     row(
-      fg(s.month),
+      fg(s.month) + (s.partial ? danger("*") : ""),
       fg(tokens(s.tokens.total)),
       costCell(s) + (s.cost !== null && s.unpricedTokens ? danger("+") : " "),
       muted(s.responses.toLocaleString("en-US")),
@@ -400,6 +407,9 @@ export function renderHistory(all: Snapshot[]): string {
   ];
   if (all.some((s) => s.cost !== null && s.unpricedTokens)) {
     out.push(IND + danger("+") + subtle(" = plus tokens on models with no known price, not in dollars"));
+  }
+  for (const s of all) {
+    for (const t of lateLogs(s)) out.push(IND + danger("*") + subtle(` ${s.month} is incomplete: ${t}`));
   }
   return "\n" + out.join("\n") + "\n";
 }

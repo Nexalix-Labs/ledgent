@@ -159,6 +159,45 @@ test("the days add up to the month, each split by model", () => {
   }
 });
 
+test("a month whose logs start late is marked, per log directory", () => {
+  const h = home("partial");
+  const old = reply("old", "2026-10-05T10:00:00.000Z");
+  h.write(LOG, [reply("a", "2026-11-26T10:00:00.000Z"), reply("b", "2026-12-02T10:00:00.000Z")]);
+  // This profile goes back further, which says nothing about the other one.
+  h.write(".claude-work/projects/p/s2.jsonl", [old, reply("c", "2026-11-10T10:00:00.000Z")]);
+  // And this one starts late too, but spent nothing in November.
+  h.write(".claude-new/projects/p/s3.jsonl", [reply("d", "2026-12-05T10:00:00.000Z")]);
+
+  const nov = JSON.parse(h.run(["snapshot", "--month", "2026-11", "--json"]).out);
+  assert.equal(nov.partial, true);
+  assert.deepEqual(
+    Object.fromEntries(nov.roots.map((r: any) => [r.root.slice(h.dir.length + 1), r.firstLog])),
+    { ".claude/projects": "2026-11-26", ".claude-new/projects": "2026-12-05", ".claude-work/projects": "2026-10-05" },
+  );
+  const shown = h.run(["snapshot", "--month", "2026-11"]).out;
+  assert.match(shown, /incomplete +\.claude logs from 2026-11-26\n/);
+  assert.doesNotMatch(shown, /claude-new|claude-work/);
+
+  h.write(".claude-new/projects/p/s3.jsonl", [old]);
+  assert.equal(JSON.parse(h.run(["snapshot", "--month", "2026-12", "--json"]).out).partial, false);
+  const { out } = h.run(["history"]);
+  assert.match(out, /2026-11\* /);
+  assert.match(out, /2026-12 /);
+  assert.match(out, /\* 2026-11 is incomplete: \.claude logs from 2026-11-26\n/);
+  assert.deepEqual(JSON.parse(h.run(["history", "--json"]).out).map((r: any) => r.partial), [true, false]);
+});
+
+test("a complete month stays complete when only the logs before it are deleted", () => {
+  const h = home("complete");
+  h.write(LOG, [reply("nov", "2026-11-20T10:00:00.000Z")]);
+  h.write(".claude/projects/demo/s2.jsonl", [reply("dec", "2026-12-03T10:00:00.000Z")]);
+  const snap = () => JSON.parse(h.run(["snapshot", "--month", "2026-12", "--json"]).out);
+  assert.equal(snap().partial, false);
+  rmSync(join(h.dir, LOG));
+  const again = snap();
+  assert.deepEqual([again.partial, again.roots[0].firstLog], [false, "2026-11-20"]);
+});
+
 test("--prices sets the price of another vendor's model, and the file says so", () => {
   const h = home("prices");
   h.write(LOG, [reply("g", "2026-12-02T12:00:00.000Z", "glm-5.3")]);
@@ -193,7 +232,7 @@ test("history lists the recorded months", () => {
   );
   const { out, code } = h.run(["history"]);
   assert.equal(code, 0);
-  assert.match(out, /2026-11 +3k +\$0\.005\+ +3 +glm-5\.3/);
+  assert.match(out, /2026-11\* +3k +\$0\.005\+ +3 +glm-5\.3/);
   assert.match(out, /2026-12 +1k +\$0\.005 +1 +opus-5\.6/);
 });
 

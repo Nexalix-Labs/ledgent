@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { allRoots, collect, defaultRoot } from "./parse.js";
 import { buildReport } from "./aggregate.js";
 import { renderReport, renderBrief, renderHistory, renderSnapshot } from "./render.js";
-import { buildSnapshot, currentMonth, listSnapshots, readSnapshot, snapshotFile, writeSnapshot } from "./snapshot.js";
+import { buildSnapshot, currentMonth, keepFirstLogs, listSnapshots, readSnapshot, snapshotFile, writeSnapshot } from "./snapshot.js";
 import { autoEnabled, noticeIfUpdated, runBackgroundUpdate, setAutoUpdate, spawnBackgroundUpdate, updateCommand } from "./update.js";
 import { VERSION } from "./version.js";
 import { priceFor, type ModelPrice } from "./pricing.js";
@@ -177,6 +177,8 @@ async function snapshotCommand(a: Args): Promise<void> {
   }
   const overrides = await loadOverrides(a.prices);
   const roots = a.roots.length ? a.roots : await allRoots();
+  // Everything, not just the month: where each directory's logs begin tells
+  // whether the month is all there.
   const { records } = await collect({ roots });
   const old = readSnapshot(month);
   const file = snapshotFile(month);
@@ -186,6 +188,7 @@ async function snapshotCommand(a: Args): Promise<void> {
     return;
   }
 
+  if (fresh && old?.tokens.total === fresh.tokens.total) keepFirstLogs(fresh, old);
   const inLogs = fresh?.tokens.total ?? 0;
   const keep = old !== null && old.tokens.total > inLogs;
   if (!keep) writeSnapshot(fresh!);
@@ -238,6 +241,7 @@ async function main() {
     if (a.json) {
       const rows = all.map((s) => ({
         month: s.month,
+        partial: s.partial,
         tokens: s.tokens.total,
         cost: s.cost,
         unpricedTokens: s.unpricedTokens,
